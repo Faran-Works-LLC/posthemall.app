@@ -2,6 +2,7 @@
 name = "post-them-all"
 version = "0.6.3"
 edition = "2024"
+license = "MIT"
 description = "Post Them all desktop publisher"
 authors = ["Post Them all"]
 default-run = "post-them-all"

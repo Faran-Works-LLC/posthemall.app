@@ -37,7 +37,10 @@
       "../graphics/icons/icon.icns",
       "../graphics/icons/icon.ico"
     ],
-    "resources": { "../Resources/TextParser-Licenses.txt": "TextParser-Licenses.txt" },
+    "resources": {
+      "../LICENSE": "LICENSE.txt",
+      "../Resources/TextParser-Licenses.txt": "TextParser-Licenses.txt"
+    },
     "category": "SocialNetworking",
     "macOS": { "minimumSystemVersion": "13.0", "signingIdentity": "-" },
     "linux": { "deb": { "depends": ["libsecret-1-0"] } }

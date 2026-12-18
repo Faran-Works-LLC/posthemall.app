@@ -3,7 +3,7 @@ FROM node:24-bookworm-slim AS web
 WORKDIR /code
 COPY package*.json ./
 RUN npm ci --no-audit --no-fund
-COPY index.html tsconfig.json vite.config.ts ./
+COPY LICENSE index.html tsconfig.json vite.config.ts ./
 COPY src src
 COPY Resources Resources
 COPY graphics/web graphics/web
@@ -32,7 +32,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     release=src-tauri/target/x86_64-pc-windows-gnu/release && \
     installer="$release/bundle/nsis/Post Them all_${version}_x64-setup.exe" && \
     7z t "$installer" && \
-    7z x "$installer" -o/tmp/payload post-them-all.exe WebView2Loader.dll TextParser-Licenses.txt && \
+    7z x "$installer" -o/tmp/payload post-them-all.exe WebView2Loader.dll LICENSE.txt TextParser-Licenses.txt && \
+    cmp LICENSE /tmp/payload/LICENSE.txt && \
     cmp Resources/TextParser-Licenses.txt /tmp/payload/TextParser-Licenses.txt && \
     x86_64-w64-mingw32-objdump -f /tmp/payload/WebView2Loader.dll | grep 'pei-x86-64' && \
     x86_64-w64-mingw32-objdump -f /tmp/payload/post-them-all.exe | grep 'pei-x86-64' && \

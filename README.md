@@ -103,3 +103,9 @@ cargo test --locked --release --manifest-path src-tauri/Cargo.toml --features ta
 Keep account tokens, signing keys and machine-specific settings out of Git. The [desktop workflow](.github/workflows/desktop.yml) builds packages on pull requests, manual runs and version tags.
 
 For support, contact [Faran Works LLC](mailto:support@faran.works).
+
+## License
+
+Post Them all is licensed under the [MIT License](LICENSE). Copyright © 2026 Faran Works LLC.
+
+Third-party components retain their own licenses. See the [text parser notices](Resources/TextParser-Licenses.txt).
