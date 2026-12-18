@@ -1,0 +1,23 @@
+.build/
+dist/
+.DS_Store
+.env*
+
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+web-dist/
+coverage/
+
+# Machine-local deployment configuration and signing material
+/Makefile.local
+*.p8
+*.p12
+*.pfx
+*.cer
+*.key
+*.pem
+*.mobileprovision
+*.provisionprofile
+/graphics/AppIcon.iconset/
+*.tsbuildinfo

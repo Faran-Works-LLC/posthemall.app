@@ -1,0 +1,12 @@
+[
+  ["X","漢",140,true],
+  ["X","漢",141,false],
+  ["X","😄",140,true],
+  ["X","a",281,false],
+  ["Facebook","a",63206,true],
+  ["Facebook","a",63207,false],
+  ["LinkedIn","😄",1500,true],
+  ["LinkedIn","😄",1501,false],
+  ["Instagram","a",2200,true],
+  ["Instagram","a",2201,false]
+]

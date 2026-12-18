@@ -1,0 +1,44 @@
+# Build from the project root. Only the Windows x64 installer is exported.
+FROM node:24-bookworm-slim AS web
+WORKDIR /code
+COPY package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY index.html tsconfig.json vite.config.ts ./
+COPY src src
+COPY Resources Resources
+COPY graphics/web graphics/web
+RUN npm run build
+
+FROM rust:1-trixie AS desktop
+RUN rustup target add x86_64-pc-windows-gnu
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    g++-mingw-w64-x86-64-posix nsis 7zip ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN test -f /usr/share/nsis/Include/Win/RestartManager.nsh
+COPY --from=web /usr/local/bin/node /usr/local/bin/node
+COPY --from=web /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+WORKDIR /code
+COPY --from=web /code /code
+COPY src-tauri src-tauri
+COPY graphics/icons graphics/icons
+ENV CARGO_BUILD_JOBS=5 CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+# Tauri replaces its UNK bundle marker with NSS in the embedded NSIS payload.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=windows-target,target=/code/src-tauri/target \
+    --mount=type=cache,id=windows-tauri,target=/root/.cache/tauri \
+    node_modules/.bin/tauri build --ci --target x86_64-pc-windows-gnu --bundles nsis && \
+    version=$(node -p "require('./package.json').version") && \
+    release=src-tauri/target/x86_64-pc-windows-gnu/release && \
+    installer="$release/bundle/nsis/Post Them all_${version}_x64-setup.exe" && \
+    7z t "$installer" && \
+    7z x "$installer" -o/tmp/payload post-them-all.exe WebView2Loader.dll TextParser-Licenses.txt && \
+    cmp Resources/TextParser-Licenses.txt /tmp/payload/TextParser-Licenses.txt && \
+    x86_64-w64-mingw32-objdump -f /tmp/payload/WebView2Loader.dll | grep 'pei-x86-64' && \
+    x86_64-w64-mingw32-objdump -f /tmp/payload/post-them-all.exe | grep 'pei-x86-64' && \
+    x86_64-w64-mingw32-objdump -p /tmp/payload/post-them-all.exe | grep 'Windows GUI' && \
+    node -e 'const fs=require("fs"), assert=require("assert"); const app=fs.readFileSync(process.argv[1]); const offset=app.indexOf("__TAURI_BUNDLE_TYPE_VAR_UNK"); assert(offset>=0); app.write("__TAURI_BUNDLE_TYPE_VAR_NSS",offset); assert(app.equals(fs.readFileSync("/tmp/payload/post-them-all.exe")))' "$release/post-them-all.exe" && \
+    mkdir /out && cp "$installer" /out/
+
+FROM scratch
+COPY --from=desktop /out/*.exe /

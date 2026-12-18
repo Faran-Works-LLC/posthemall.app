@@ -1,0 +1,34 @@
+# Build on the host's native Linux architecture. Only the Debian artifact is exported.
+FROM node:24-bookworm-slim AS web
+WORKDIR /code
+COPY package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY index.html tsconfig.json vite.config.ts ./
+COPY src src
+COPY Resources Resources
+COPY graphics/web graphics/web
+RUN npm run build
+
+FROM rust:1-bookworm AS desktop
+RUN apt-get update && apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev patchelf ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=web /usr/local/bin/node /usr/local/bin/node
+COPY --from=web /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+WORKDIR /code
+COPY --from=web /code /code
+COPY src-tauri src-tauri
+COPY graphics/icons graphics/icons
+ENV CARGO_BUILD_JOBS=4 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/code/src-tauri/target \
+    version=$(node -p "require('./package.json').version") && arch=$(dpkg --print-architecture) && \
+    package="src-tauri/target/release/bundle/deb/Post Them all_${version}_${arch}.deb" && \
+    rm -f "$package" && \
+    node_modules/.bin/tauri build --ci --bundles deb && \
+    cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features tauri/custom-protocol && \
+    test -s "$package" && test "$(dpkg-deb -f "$package" Architecture)" = "$arch" && \
+    test "$(dpkg-deb -f "$package" Version)" = "$version" && \
+    mkdir /out && cp "$package" /out/ && test "$(find /out -name '*.deb' | wc -l)" -eq 1
+
+FROM scratch
+COPY --from=desktop /out/*.deb /

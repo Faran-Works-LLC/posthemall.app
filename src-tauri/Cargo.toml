@@ -1,0 +1,45 @@
+[package]
+name = "post-them-all"
+version = "0.6.3"
+edition = "2024"
+description = "Post Them all desktop publisher"
+authors = ["Post Them all"]
+default-run = "post-them-all"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["net", "io-util", "time", "macros", "sync", "rt-multi-thread", "test-util"] }
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "multipart", "stream"] }
+sha2 = "0.10"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+open = "5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+tempfile = "3"
+plist = "1"
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = 2
+strip = true

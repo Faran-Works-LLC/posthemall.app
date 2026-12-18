@@ -1,0 +1,6 @@
+{
+  "identifier": "desktop",
+  "description": "Only the bundled main window receives desktop IPC.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

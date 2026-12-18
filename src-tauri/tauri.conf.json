@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Post Them all",
+  "version": "0.6.3",
+  "identifier": "app.socialpost.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../web-dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Post Them all",
+        "width": 1150,
+        "height": 770,
+        "minWidth": 900,
+        "minHeight": 620,
+        "center": true,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "copyright": "© Faran Works LLC\nSupport: support@faran.works",
+    "icon": [
+      "../graphics/icons/32x32.png",
+      "../graphics/icons/128x128.png",
+      "../graphics/icons/128x128@2x.png",
+      "../graphics/icons/icon.icns",
+      "../graphics/icons/icon.ico"
+    ],
+    "resources": { "../Resources/TextParser-Licenses.txt": "TextParser-Licenses.txt" },
+    "category": "SocialNetworking",
+    "macOS": { "minimumSystemVersion": "13.0", "signingIdentity": "-" },
+    "linux": { "deb": { "depends": ["libsecret-1-0"] } }
+  }
+}

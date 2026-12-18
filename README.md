@@ -1,0 +1,105 @@
+# Post Them all
+
+Post Them all is a Tauri 2 desktop app for macOS, Windows and Linux. Choose a brand, write a post, and publish immediately to any combination of its X, Facebook, Instagram and LinkedIn accounts. The app keeps a separate publishing history for each brand and connects directly to the social platforms. You can build and run it locally without a server, AWS account or social media credentials.
+
+## Run from source
+
+Run the commands below from the directory containing `package.json` and `src-tauri/`. This repository includes the desktop source, [icons and logo](graphics/), [third-party notices](Resources/TextParser-Licenses.txt) and build scripts. A fresh clone needs no files from a parent directory.
+
+Install Node.js 24 with npm, [stable Rust with Cargo](https://rustup.rs/) and the [Tauri 2 prerequisites for your OS](https://v2.tauri.app/start/prerequisites/). The project includes its own Tauri CLI through npm.
+
+| Platform          | Native prerequisites                                                                                                                                                                |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS 13 or later | Xcode Command Line Tools. Run `xcode-select --install` if needed.                                                                                                                   |
+| Windows           | Microsoft C++ Build Tools with the Desktop development with C++ workload, Windows SDK, WebView2 Runtime and the MSVC Rust toolchain.                                                |
+| Linux             | WebKitGTK 4.1, a C/C++ toolchain, OpenSSL, AppIndicator, librsvg and D-Bus development libraries. Use an unlocked Secret Service provider such as GNOME Keyring for saved accounts. |
+
+For Debian or Ubuntu, the following command installs the desktop build dependencies.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config curl wget file libwebkit2gtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev patchelf
+```
+
+From the repository root, run these commands in a terminal.
+
+```sh
+npm ci
+npm run desktop
+```
+
+The first launch compiles Rust dependencies and opens the desktop window. Leave the terminal running during development. Tauri starts Vite on `127.0.0.1:1420` automatically. Running `npm run dev` alone starts only the web frontend.
+
+## Publish your first post
+
+1. Open **Manage brands** and rename the starter brand or add one.
+2. Choose the brand, open **Manage channels**, and enter the credentials for the platforms you want to use. See [account requirements](#account-requirements) below. Verify the displayed account before confirming it.
+3. Write the post and select the destination accounts. Instagram requires a publicly accessible HTTPS JPEG. Review the selected brand and channels before choosing **Publish now**. This sends a real post immediately.
+4. Open **Post history** to check each result. If delivery is uncertain, check the destination account before retrying.
+
+The app stores credentials in the operating system’s credential store. Local post history and photos are unencrypted. Development and release builds share the app identifier `app.socialpost.desktop`. Use test accounts for development and close any other running copy.
+
+## Account requirements
+
+Only connect the platforms you plan to use. Enter credentials in **Manage channels** and keep them out of the source tree.
+
+| Channel   | What to provide                                                                                                                                                                                                             |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| X         | An OAuth 2.0 user token or a public client ID for browser sign-in. Register `http://127.0.0.1:48761/callback` for the browser flow. To renew a pasted token, supply the matching client ID and refresh token.               |
+| Facebook  | A Page access token with permission to read the Page and manage its posts.                                                                                                                                                  |
+| Instagram | An Instagram Login token for a Business or Creator account with publishing access.                                                                                                                                          |
+| LinkedIn  | For a personal profile, use a member token with publishing access or native browser sign-in. For a company Page, supply the organization ID and an administrator token with organization lookup and publishing permissions. |
+
+## Build an installer
+
+After `npm ci`, run the command for your host OS from the repository root.
+
+| Host    | Command                                          | Output                      |
+| ------- | ------------------------------------------------ | --------------------------- |
+| macOS   | `npm run package -- --ci --bundles app,dmg`      | App bundle and DMG          |
+| Windows | `npm run package -- --ci --bundles nsis,msi`     | NSIS installer and MSI      |
+| Linux   | `npm run package -- --ci --bundles deb,appimage` | Debian package and AppImage |
+
+Find the packages under `src-tauri/target/release/bundle/`. On macOS, `./build.sh` also provides a local app-only build under `dist/tauri/`. Local Mac builds use an ad hoc signature. Use a Developer ID signature and Apple notarization for direct Mac distribution.
+
+### Root Makefile
+
+Use GNU Make **from the repository root**. Native npm builds above work without Make or Docker.
+
+| Command         | Result                                                                |
+| --------------- | --------------------------------------------------------------------- |
+| `make help`     | List the available targets.                                           |
+| `make macos`    | Build the Mac app and DMG on a Mac with the native toolchain.         |
+| `make windows`  | Cross-compile an unsigned Windows x64 installer with Docker Buildx.   |
+| `make linux`    | Build a Debian package for the Docker builder’s architecture.         |
+| `make binaries` | Build all three on a Mac with Docker Buildx and the native toolchain. |
+
+These targets write to `dist/binaries/{macos,windows,linux}/`. Use `make binaries OUT=release` to change the output directory. A relative path starts at the repository root.
+
+## Test changes
+
+Run the following after `npm ci`. These checks use simulated accounts and temporary test data.
+
+```sh
+npm run build
+npm test
+cargo test --locked --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+```
+
+- With Google Chrome installed, `npm run test:ui` exercises the interface in a separate browser profile.
+- After a native release build, run `node Tools/test-native.mjs` in a desktop session to test the packaged WebView and Rust bridge.
+
+## Find your way around
+
+| Directory                                 | Contents                                                                     |
+| ----------------------------------------- | ---------------------------------------------------------------------------- |
+| [src/](src/)                              | React and TypeScript interface, composer and frontend tests                  |
+| [src-tauri/src/](src-tauri/src/)          | Rust commands, provider APIs, credential storage, posting, history and tests |
+| [Resources/](Resources/)                  | Shared validation rules, platform limits and text parser                     |
+| [Tools/](Tools/)                          | Build, packaging and smoke-test utilities                                    |
+| [Sources/](Sources/) and [Tests/](Tests/) | Earlier Swift implementation and its tests                                   |
+
+Keep account tokens, signing keys and machine-specific settings out of Git. The [desktop workflow](.github/workflows/desktop.yml) builds packages on pull requests, manual runs and version tags.
+
+For support, contact [Faran Works LLC](mailto:support@faran.works).

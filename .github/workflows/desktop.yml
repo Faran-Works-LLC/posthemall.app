@@ -1,0 +1,57 @@
+name: Post Them all desktop
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis,msi
+          - os: ubuntu-22.04
+            bundles: deb,appimage
+          - os: macos-latest
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install native Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev patchelf xvfb xauth dbus-x11
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm test
+      - name: Check the composer with simulated accounts
+        if: runner.os == 'Linux'
+        run: npm run test:ui
+      - run: npm run package -- --ci --bundles ${{ matrix.bundles }}
+      - run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Check every package
+        id: packages
+        run: node Tools/check-artifacts.mjs ${{ matrix.bundles }}
+      - name: Launch native app and check IPC
+        if: runner.os != 'Linux'
+        run: node Tools/test-native.mjs
+      - name: Launch native Linux app and check IPC
+        if: runner.os == 'Linux'
+        run: xvfb-run -a dbus-run-session -- node Tools/test-native.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: post-them-all-${{ matrix.os }}
+          if-no-files-found: error
+          path: ${{ steps.packages.outputs.paths }}
