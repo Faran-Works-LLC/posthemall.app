@@ -6,11 +6,11 @@ Post Them all is a Tauri 2 desktop app for macOS, Windows and Linux. Choose a br
 
 ## Code signing policy
 
-The current Windows installer is unsigned. Faran Works LLC is preparing an application to SignPath Foundation. No Foundation approval or signature is implied. The proposed credit, if accepted, is “Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)”.
+The current Windows installer is unsigned. Download it from [the official site](https://postthemall.app/#downloads) and compare its SHA-256 hash with the [published checksums](https://postthemall.app/downloads/SHA256SUMS).
 
-- [@farannegarestan](https://github.com/farannegarestan) is the author with commit access, reviewer for outside contributions and manual signing approver. Outside changes, including changes to builds and workflows, require maintainer review before merging.
-- All project members must use MFA on GitHub and SignPath. The approver must verify the source revision, workflow, product, version and artifact for each signing request. We investigate reports of misuse with the Foundation. Contact [support@faran.works](mailto:support@faran.works).
-- Only project-owned Windows binaries built from reviewed source by GitHub-hosted runners are eligible for a request. Never submit third-party libraries, Microsoft WebView2 components or a local build for Foundation signing.
+- [@farannegarestan](https://github.com/farannegarestan) maintains the project and reviews outside contributions, including build and workflow changes, before merging. All project members must use MFA on GitHub.
+- Each Windows signing request requires manual approval by the maintainer after checking the source revision, workflow, product name, version and files. Only project-owned binaries built from reviewed source on GitHub-hosted runners are eligible.
+- Report unexpected signatures or checksum mismatches to [support@faran.works](mailto:support@faran.works).
 
 For a verifiable unsigned test build, run the [desktop workflow](https://github.com/Faran-Works-LLC/posthemall.app/actions/workflows/desktop.yml) with **Build only the unsigned Windows x64 NSIS installer** selected. It checks the installer and embedded app metadata, bundled licenses and native launch before uploading the installer as a workflow artifact. The workflow has no signing credentials and does not publish a release.
 
