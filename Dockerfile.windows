@@ -12,7 +12,7 @@ RUN npm run build
 FROM rust:1-trixie AS desktop
 RUN rustup target add x86_64-pc-windows-gnu
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    g++-mingw-w64-x86-64-posix nsis 7zip ca-certificates && rm -rf /var/lib/apt/lists/*
+    g++-mingw-w64-x86-64-posix nsis 7zip python3-pefile ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN test -f /usr/share/nsis/Include/Win/RestartManager.nsh
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
 COPY --from=web /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
@@ -21,6 +21,7 @@ WORKDIR /code
 COPY --from=web /code /code
 COPY src-tauri src-tauri
 COPY graphics/icons graphics/icons
+COPY Tools/check-windows.py Tools/
 ENV CARGO_BUILD_JOBS=5 CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \
     CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 # Tauri replaces its UNK bundle marker with NSS in the embedded NSIS payload.
@@ -32,9 +33,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     release=src-tauri/target/x86_64-pc-windows-gnu/release && \
     installer="$release/bundle/nsis/Post Them all_${version}_x64-setup.exe" && \
     7z t "$installer" && \
-    7z x "$installer" -o/tmp/payload post-them-all.exe WebView2Loader.dll LICENSE.txt TextParser-Licenses.txt && \
-    cmp LICENSE /tmp/payload/LICENSE.txt && \
-    cmp Resources/TextParser-Licenses.txt /tmp/payload/TextParser-Licenses.txt && \
+    python3 Tools/check-windows.py "$installer" && \
+    7z x "$installer" -o/tmp/payload post-them-all.exe WebView2Loader.dll && \
     x86_64-w64-mingw32-objdump -f /tmp/payload/WebView2Loader.dll | grep 'pei-x86-64' && \
     x86_64-w64-mingw32-objdump -f /tmp/payload/post-them-all.exe | grep 'pei-x86-64' && \
     x86_64-w64-mingw32-objdump -p /tmp/payload/post-them-all.exe | grep 'Windows GUI' && \

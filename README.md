@@ -2,6 +2,22 @@
 
 Post Them all is a Tauri 2 desktop app for macOS, Windows and Linux. Choose a brand, write a post, and publish immediately to any combination of its X, Facebook, Instagram and LinkedIn accounts. The app keeps a separate publishing history for each brand and connects directly to the social platforms. You can build and run it locally without a server, AWS account or social media credentials.
 
+[Download Post Them all](https://postthemall.app/#downloads) · [Code signing policy](https://postthemall.app/policies.html#code-signing) · [Privacy policy](https://postthemall.app/policies.html#privacy)
+
+## Code signing policy
+
+The current Windows installer is unsigned. Faran Works LLC is preparing an application to SignPath Foundation. No Foundation approval or signature is implied. The proposed credit, if accepted, is “Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)”.
+
+- [@farannegarestan](https://github.com/farannegarestan) is the author with commit access, reviewer for outside contributions and manual signing approver. Outside changes, including changes to builds and workflows, require maintainer review before merging.
+- All project members must use MFA on GitHub and SignPath. The approver must verify the source revision, workflow, product, version and artifact for each signing request. We investigate reports of misuse with the Foundation. Contact [support@faran.works](mailto:support@faran.works).
+- Only project-owned Windows binaries built from reviewed source by GitHub-hosted runners are eligible for a request. Never submit third-party libraries, Microsoft WebView2 components or a local build for Foundation signing.
+
+For a verifiable unsigned test build, run the [desktop workflow](https://github.com/Faran-Works-LLC/posthemall.app/actions/workflows/desktop.yml) with **Build only the unsigned Windows x64 NSIS installer** selected. It checks the installer and embedded app metadata, bundled licenses and native launch before uploading the installer as a workflow artifact. The workflow has no signing credentials and does not publish a release.
+
+### Install and remove on Windows
+
+Download the x64 setup executable from the official site, compare its SHA-256 with the linked manifest and run the installer. Setup installs the app and uninstaller, can create shortcuts and may download the Microsoft WebView2 Runtime if needed. To remove the app, quit it and select **Settings → Apps → Installed apps → Post Them all → Uninstall**. Disconnect channels and delete unwanted local history first if you also want to clear stored credentials and posts. Uninstalling does not retract online posts.
+
 ## Run from source
 
 Run the commands below from the directory containing `package.json` and `src-tauri/`. This repository includes the desktop source, [icons and logo](graphics/), [third-party notices](Resources/TextParser-Licenses.txt) and build scripts. A fresh clone needs no files from a parent directory.

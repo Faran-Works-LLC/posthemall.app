@@ -1,5 +1,6 @@
 **
 !LICENSE
+!Tools/check-windows.py
 !package.json
 !package-lock.json
 !index.html

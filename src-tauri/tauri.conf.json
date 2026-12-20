@@ -29,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "Faran Works LLC",
     "copyright": "© Faran Works LLC\nSupport: support@faran.works",
     "icon": [
       "../graphics/icons/32x32.png",
