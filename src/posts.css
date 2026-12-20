@@ -201,3 +201,7 @@ dialog[aria-label="Post history"] {
     gap: 5px;
   }
 }
+
+.post-confirm p {
+  overflow-wrap: anywhere;
+}

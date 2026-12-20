@@ -11,6 +11,12 @@ use uuid::Uuid;
 
 const FILES: [&str; 2] = ["pending.json", "pending.backup.json"];
 
+const CONFIRMED_BY_USER: &str = "Confirmed by you";
+
+pub(crate) fn valid_confirmation(platform: Platform, id: &str) -> bool {
+    id == CONFIRMED_BY_USER || crate::api::valid_post_id(platform, id)
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
@@ -27,18 +33,33 @@ pub struct Record {
     attempt: String,
 }
 impl Record {
+    pub(crate) fn account_label(profile: &super::Profile) -> String {
+        format!("{} ({})", profile.name, profile.id)
+    }
+
     fn new(brand: &Brand, platform: Platform) -> Self {
         let profile = &brand.profiles[&platform];
+        let started = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        Self::unconfirmed(brand.id.clone(), platform, profile, started, String::new())
+    }
+
+    pub(crate) fn unconfirmed(
+        brand: String,
+        platform: Platform,
+        profile: &super::Profile,
+        started: u64,
+        batch_id: String,
+    ) -> Self {
         Self {
-            brand: brand.id.clone(),
+            brand,
             platform,
-            account: format!("{} ({})", profile.name, profile.id),
-            started: SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            account: Self::account_label(profile),
+            started,
             post_id: None,
-            batch_id: String::new(),
+            batch_id,
             attempt: Uuid::new_v4().to_string(),
             preparing: false,
         }
@@ -88,13 +109,24 @@ impl Snapshot {
                 ..Self::default()
             });
         }
-        serde_json::from_slice(bytes).ok()
+        // RC-01 / NF-03. A newer but corrupt copy must never replace a
+        // valid backup or be replayed as proof that a post was published.
+        let snapshot: Self = serde_json::from_slice(bytes).ok()?;
+        if snapshot.records.values().any(|r| {
+            r.post_id
+                .as_deref()
+                .is_some_and(|id| r.preparing || !valid_confirmation(r.platform, id))
+        }) {
+            return None;
+        }
+        Some(snapshot)
     }
 }
 #[derive(Clone)]
 pub struct Journal {
     dir: PathBuf,
     data: Snapshot,
+    unmirrored: bool,
     blocked: bool,
     warning: Option<String>,
 }
@@ -106,6 +138,15 @@ pub struct Status {
 }
 impl Journal {
     pub fn load(dir: &Path, established: bool, imported: BTreeSet<String>) -> Result<Self> {
+        Self::load_inner(dir, established, imported, false)
+    }
+
+    fn load_inner(
+        dir: &Path,
+        established: bool,
+        imported: BTreeSet<String>,
+        require_sync: bool,
+    ) -> Result<Self> {
         let files = FILES.map(|name| dir.join(name));
         let mut copies = Vec::new();
         let mut damaged = false;
@@ -131,30 +172,43 @@ impl Journal {
         let mut book = Self {
             dir: dir.into(),
             data,
+            unmirrored: false,
             blocked,
             warning: None,
         };
-        let interrupted = book.data.records.values().any(|r| r.preparing);
-        if !blocked && (repair || interrupted) {
-            let mut next = book.data.clone();
-            for (key, record) in &book.data.records {
-                if record.preparing {
-                    next.release(key, FailureReason::Interrupted);
-                }
+        if blocked {
+            return Ok(book);
+        }
+        // RC-01 / RC-03. SQLite may have been the only successful write
+        // after dispatch. Repair receipts before exposing any review action.
+        let restored = crate::posts::restore_confirmations(dir, book.data.records.values_mut());
+        let interrupted: Vec<_> = book
+            .data
+            .records
+            .iter()
+            .filter(|(_, record)| record.preparing)
+            .map(|(key, _)| key.clone())
+            .collect();
+        if repair || !interrupted.is_empty() || matches!(restored, Ok(true)) {
+            for key in interrupted {
+                book.data.release(&key, FailureReason::Interrupted);
             }
-            next.revision += 1;
-            let count = book.persist(&next);
+            let count = book.persist();
             if count == 0 {
                 return Err("Could not initialize delivery history.".into());
             }
-            book.data = next;
             if count == 2 && (recovered || mismatch) {
                 book.warning = Some(
                     "Recovered delivery history from a saved copy. Review outstanding deliveries before posting.".into()
                 );
             }
         }
-        if !blocked && let Err(reason) = book.sync_history(true) {
+        if let Err(reason) = book.sync_history(true).and(restored) {
+            // A normal startup can show the warning and allow repairs. An
+            // explicit resume must keep the pause until recovery succeeds.
+            if require_sync {
+                return Err(reason);
+            }
             book.warning = Some(reason);
         }
         Ok(book)
@@ -163,19 +217,36 @@ impl Journal {
     // Only run between operations. A crash after the SQL commit can replay
     // these entries safely because updates are scoped to unresolved attempts.
     fn sync_history(&mut self, startup: bool) -> Result<()> {
-        crate::posts::recover(
+        let rebuilt = crate::posts::recover(
             &self.dir,
             self.data.records.values(),
             &self.data.failures,
             startup,
         )?;
         self.data.failures.clear();
+        // NF-03 / RC-03. Preserve a preexisting receipt and its review
+        // ticket. Rebuild only missing fingerprints, never dismissed posts.
+        if !rebuilt.is_empty() {
+            for (key, record) in rebuilt {
+                self.data.legacy.remove(&key);
+                self.data.records.entry(key).or_insert(record);
+            }
+            if !self.blocked && self.persist() == 0 {
+                return Err(
+                    "Recovered deliveries are available in memory only. Check local storage before quitting.".into(),
+                );
+            }
+        }
         Ok(())
     }
 
-    pub fn flush_failures(&mut self) -> Result<()> {
+    pub fn prepare_archive(&mut self) -> Result<()> {
         if !self.data.failures.is_empty() {
             self.sync_history(false)?;
+        } else if self.data.records.values().any(|r| !r.batch_id.is_empty()) {
+            // An unrelated publish must not create a blank replacement while
+            // a pending receipt might have its only confirmation in SQLite.
+            crate::posts::require_existing_archive(&self.dir)?;
         }
         Ok(())
     }
@@ -208,11 +279,13 @@ impl Journal {
 
     // Both copies must contain the reservation before any provider write.
     // After dispatch retain the provider's answer even if local storage fails.
-    fn persist(&mut self, data: &Snapshot) -> usize {
+    fn persist(&mut self) -> usize {
+        self.data.revision += 1;
         let copies = FILES
             .iter()
-            .filter(|name| write(&self.dir.join(name), data).is_ok())
+            .filter(|name| write(&self.dir.join(name), &self.data).is_ok())
             .count();
+        self.unmirrored = copies != 2;
         self.warning = match copies {
             2 => None,
             1 => Some("Only one copy of delivery history was saved. Check local storage and keep your post IDs."),
@@ -220,17 +293,16 @@ impl Journal {
         }.map(str::to_owned);
         copies
     }
-    fn commit(&mut self, mut next: Snapshot) -> Result<()> {
-        next.revision = self.data.revision + 1;
-        if self.persist(&next) != 2 {
-            // Roll back a partially written reservation or acknowledgement.
-            let mut prior = self.data.clone();
-            prior.revision = next.revision + 1;
-            self.persist(&prior);
+    fn commit(&mut self, next: Snapshot) -> Result<()> {
+        let mut prior = std::mem::replace(&mut self.data, next);
+        self.data.revision = prior.revision;
+        if self.persist() != 2 {
+            // A rollback must outrank either partially written mirror.
+            prior.revision = self.data.revision;
             self.data = prior;
+            self.persist();
             return Err("Both copies of delivery history must be writable. Check local storage and try again.".into());
         }
-        self.data = next;
         Ok(())
     }
 
@@ -239,7 +311,7 @@ impl Journal {
             return Err("Delivery history is already available.".into());
         }
         // Prefer a restored file if the user supplied one while the app was open.
-        let restored = Self::load(&self.dir, true, BTreeSet::new())?;
+        let mut restored = Self::load_inner(&self.dir, true, BTreeSet::new(), true)?;
         if !restored.blocked {
             *self = restored;
             return Ok(());
@@ -255,8 +327,21 @@ impl Journal {
                 .map_err(|e| e.to_string())?;
             }
         }
-        self.commit(self.data.clone())?;
-        self.blocked = false;
+        // Never publish an empty replacement journal before SQLite recovery.
+        // On error the old files and the pause remain available for retry.
+        restored.data = Snapshot {
+            revision: restored.data.revision,
+            legacy: self.data.legacy.clone(),
+            ..Snapshot::default()
+        };
+        restored.sync_history(true)?;
+        if restored.persist() != 2 {
+            return Err(
+                "Could not save both recovered delivery files. Check storage and retry.".into(),
+            );
+        }
+        restored.blocked = false;
+        *self = restored;
         Ok(())
     }
 
@@ -341,17 +426,16 @@ impl Journal {
         self.commit(next)
     }
     pub fn complete(&mut self, key: &str, post_id: Option<String>) {
-        let mut next = self.data.clone();
+        // A dispatched outcome cannot be rolled back. Keep it in memory
+        // even when writing both mirrors fails (RC-01).
         if let Some(id) = post_id {
-            if let Some(record) = next.records.get_mut(key) {
+            if let Some(record) = self.data.records.get_mut(key) {
                 record.post_id = Some(id);
             }
         } else {
-            next.release(key, FailureReason::NotSent);
+            self.data.release(key, FailureReason::NotSent);
         }
-        next.revision += 1;
-        self.persist(&next);
-        self.data = next;
+        self.persist();
     }
     pub fn review(&mut self, brand: &str, key: &str, found: bool) -> Result<()> {
         self.ensure_available()?;
@@ -365,8 +449,16 @@ impl Journal {
             .ok_or(
                 "This delivery is confirmed, belongs to another brand or was already reviewed.",
             )?;
+        // A database unavailable at startup may have returned. Never
+        // release this fingerprint if we cannot rule out an existing ID.
+        if crate::posts::restore_confirmations(&self.dir, std::iter::once(&mut *record))? {
+            self.complete(key, record.post_id.take());
+            return Err(
+                "Post history confirms this delivery. The saved post ID has been restored.".into(),
+            );
+        }
         if found {
-            record.post_id = Some("Confirmed by you".into());
+            record.post_id = Some(CONFIRMED_BY_USER.into());
         } else {
             next.release(key, FailureReason::Missing);
         }
@@ -379,6 +471,27 @@ impl Journal {
         }
         Ok(())
     }
+    // HI-05 / BR-06. Do not delete the only durable confirmation if
+    // journal writes failed or history was offline when the app reopened.
+    pub fn preserve_confirmations(&mut self, brand: &str) -> Result<()> {
+        self.ensure_available()?;
+        let mut next = self.data.clone();
+        let restored = crate::posts::restore_confirmations(
+            &self.dir,
+            next.records.values_mut().filter(|r| r.brand == brand),
+        )?;
+        if restored
+            || (self.unmirrored
+                && next
+                    .records
+                    .values()
+                    .any(|r| r.brand == brand && r.post_id.is_some()))
+        {
+            self.commit(next)?;
+        }
+        Ok(())
+    }
+
     pub fn acknowledge(&mut self, brand: &str, keys: &[String]) -> Result<()> {
         self.ensure_available()?;
         let mut next = self.data.clone();

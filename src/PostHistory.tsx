@@ -16,10 +16,13 @@ import { Modal, Warning } from "./Dialogs";
 import { Logo } from "./Artwork";
 import {
   identity,
+  accountLabel,
+  hasPostText,
   message,
   platforms,
   readPhoto,
   type Draft,
+  type Replay,
   type Brand,
   type Platform,
   type Profile,
@@ -45,7 +48,7 @@ type Post = {
   channels: Destination[];
 };
 type Page = { posts: Post[]; more: boolean };
-export type Replay = { id: string; draft: Draft };
+const pageSize = 20;
 const labels = {
   sent: "Published",
   failed: "Failed",
@@ -179,7 +182,10 @@ export function PostHistory({
     select(undefined);
     confirm(undefined);
     if (page?.posts.length === 1 && filters.offset > 0)
-      setFilters({ ...filters, offset: Math.max(0, filters.offset - 20) });
+      setFilters({
+        ...filters,
+        offset: Math.max(0, filters.offset - pageSize),
+      });
     else refresh((n) => n + 1);
   }
   return (
@@ -314,13 +320,17 @@ export function PostHistory({
                           </>
                         )}
                       </small>
-                      <b>{item.text.trim() || "Photo post"}</b>
+                      <b>
+                        {hasPostText(item.text)
+                          ? item.text.trim()
+                          : "Photo post"}
+                      </b>
                       <div className="post-states">
                         {item.channels.map((c) => (
                           <span
                             className={c.state}
                             key={c.platform}
-                            title={c.platform + " · " + c.profile.name}
+                            title={c.platform + " · " + accountLabel(c.profile)}
                           >
                             <Logo p={c.platform} size={14} />
                             {c.platform} · {labels[c.state]}
@@ -341,17 +351,23 @@ export function PostHistory({
                     className="outline"
                     disabled={!filters.offset}
                     onClick={() =>
-                      setFilters({ ...filters, offset: filters.offset - 20 })
+                      setFilters({
+                        ...filters,
+                        offset: filters.offset - pageSize,
+                      })
                     }
                   >
                     Previous
                   </button>
-                  <small>Page {filters.offset / 20 + 1}</small>
+                  <small>Page {filters.offset / pageSize + 1}</small>
                   <button
                     className="outline"
                     disabled={!page.more}
                     onClick={() =>
-                      setFilters({ ...filters, offset: filters.offset + 20 })
+                      setFilters({
+                        ...filters,
+                        offset: filters.offset + pageSize,
+                      })
                     }
                   >
                     Next
@@ -367,7 +383,9 @@ export function PostHistory({
               <div
                 className={expanded ? "post-content expanded" : "post-content"}
               >
-                <div className="post-body">{post.text || "Photo post"}</div>
+                <div className="post-body">
+                  {hasPostText(post.text) ? post.text : "Photo post"}
+                </div>
                 {post.image && (
                   <button
                     type="button"
@@ -385,7 +403,7 @@ export function PostHistory({
                   <Logo p={c.platform} size={24} />
                   <div>
                     <b>
-                      {c.platform} · {c.profile.name}
+                      {c.platform} · {accountLabel(c.profile)}
                     </b>
                     <small className={c.state}>
                       {labels[c.state]} · {date.format(c.updated)}
@@ -393,14 +411,17 @@ export function PostHistory({
                     {c.detail && <small>{c.detail}</small>}
                     {c.state === "unknown" && (
                       <small>
-                        Check the account. If listed in Deliveries, review this
-                        post there.
+                        Check this account, then review the matching post in
+                        Deliveries before retrying.
                       </small>
                     )}
                     {!same(c) && (
                       <small>
-                        Account changed or disconnected. Skipped for duplicates
-                        and retries.
+                        {brand.profiles[c.platform]
+                          ? "Current account · " +
+                            accountLabel(brand.profiles[c.platform]!)
+                          : "Account disconnected."}{" "}
+                        Original account skipped for duplicates and retries.
                       </small>
                     )}
                   </div>
@@ -434,7 +455,10 @@ export function PostHistory({
                       ? "Replace the current draft with a copy of this post? Nothing will be published."
                       : "Publish this post again to " +
                         eligible
-                          .map((c) => c.platform + " (" + c.profile.name + ")")
+                          .map(
+                            (c) =>
+                              c.platform + " (" + accountLabel(c.profile) + ")",
+                          )
                           .join(", ") +
                         " only?"}
                 </p>

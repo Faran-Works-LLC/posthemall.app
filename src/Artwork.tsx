@@ -12,7 +12,13 @@ import {
   UserRound,
   Image as ImageIcon,
 } from "lucide-react";
-import { platforms, type Platform, type Brand, type Draft } from "./model";
+import {
+  hasPostText,
+  platforms,
+  type Platform,
+  type Brand,
+  type Draft,
+} from "./model";
 
 export function Logo({ p, size = 27 }: { p: Platform; size?: number }) {
   return (
@@ -105,7 +111,7 @@ export function Preview({
     LinkedIn: [ThumbsUp, MessageCircle, Repeat2, Send],
     Instagram: [Heart, MessageCircle, Send, Bookmark],
   }[p];
-  const caption = text && <p className="caption">{text}</p>;
+  const caption = hasPostText(text) && <p className="caption">{text}</p>;
   return (
     <aside className="preview">
       <div className="row">
@@ -151,7 +157,7 @@ export function Preview({
             </div>
             <Ellipsis size={19} />
           </div>
-          {!photo && !text.trim() ? (
+          {!photo && !caption ? (
             <div className="empty">
               <AirMail />
               <b>Your post will appear here</b>

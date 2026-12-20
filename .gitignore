@@ -9,8 +9,7 @@ src-tauri/gen/
 web-dist/
 coverage/
 
-# Machine-local deployment configuration and signing material
-/Makefile.local
+# Signing material
 *.p8
 *.p12
 *.pfx

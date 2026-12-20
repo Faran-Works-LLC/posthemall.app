@@ -151,11 +151,26 @@ impl Brand {
         if let Some(generation) = self.generations.get(&p) {
             return format!("{}/{}/{}", self.id, p.name(), generation);
         }
+        self.unversioned_key(p)
+    }
+    fn unversioned_key(&self, p: Platform) -> String {
         if self.id == ORIGINAL {
             p.name().into()
         } else {
             format!("{}/{}", self.id, p.name())
         }
+    }
+    // BR-06 / AC-06. Older builds could drop the change journal before
+    // removing the setup token staged before the first generation existed.
+    fn staged_x_keys(&self) -> impl Iterator<Item = String> {
+        let key = self.key(X);
+        let original_setup = self
+            .generations
+            .contains_key(&X)
+            .then(|| format!("{}/setup", self.unversioned_key(X)));
+        [format!("{key}/setup"), format!("{key}/rotation")]
+            .into_iter()
+            .chain(original_setup)
     }
     pub fn shared(&self, p: Platform) -> bool {
         cfg!(target_os = "macos")
@@ -497,7 +512,17 @@ impl Repository {
             notes.push("A channel belongs to multiple brands. Disconnect it from every brand except its owner.".into());
         }
         if !repo.library.repair.is_empty() {
-            notes.push(format!("Repair required for brand slots {}. Original records are archived. Restore a trusted snapshot or explicitly reset each affected slot.",repo.library.repair.iter().map(|i|(i+1).to_string()).collect::<Vec<_>>().join(", ")));
+            let slots = repo
+                .library
+                .repair
+                .iter()
+                .map(|i| (i + 1).to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            notes.push(format!(
+                "Repair required for brand slots {slots}. Original records are archived. \
+                 Restore a trusted snapshot or explicitly reset each affected slot."
+            ));
         }
         if !notes.is_empty() {
             repo.library.notice = Some(notes.join(" "));
@@ -598,12 +623,22 @@ impl Repository {
         self.library.active = id;
         Ok(())
     }
+    // BR-02. Fold only the comparison key. Keep the spelling and length
+    // of the trimmed display name even when folding expands a character.
+    fn name_key(name: &str) -> String {
+        unicase::UniCase::new(name.trim()).to_folded_case()
+    }
     fn checked_name(name: &str, seen: &mut BTreeSet<String>) -> Result<String> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+        if name.is_empty()
+            || name.chars().count() > 40
+            || name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
             return Err("Enter a brand name of 1–40 characters on one line.".into());
         }
-        if !seen.insert(name.to_lowercase()) {
+        if !seen.insert(Self::name_key(name)) {
             return Err("A brand with that name already exists. Choose a different name.".into());
         }
         Ok(name.to_owned())
@@ -613,7 +648,7 @@ impl Repository {
             .library
             .brands
             .iter()
-            .map(|b| b.name.trim().to_lowercase())
+            .map(|b| Self::name_key(&b.name))
             .collect();
         let name = Self::checked_name(name, &mut seen)?;
         let mut brands = self.library.brands.clone();
@@ -624,7 +659,11 @@ impl Repository {
         // The catalog is already committed. Do not invite the caller to
         // create the brand again if writing the separate selection failed.
         if self.select(id).is_err() {
-            self.library.notice=Some("The brand was created, but the selection could not be saved. Check local storage and select the new brand.".into());
+            self.library.notice = Some(
+                "The brand was created, but the selection could not be saved. \
+                 Check local storage and select the new brand."
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -657,6 +696,7 @@ impl Repository {
         let index = self.index(id)?;
         self.finish_change(vault)?;
         let mut brands = self.library.brands.clone();
+        self.journal.preserve_confirmations(id)?;
         let removed = brands.remove(index);
         let repair = self
             .library
@@ -682,7 +722,11 @@ impl Repository {
             }
         }
         if !mirrored {
-            self.library.cleanup=Some("The brand was removed. Check storage and reopen Post Them all to repair the backup and finish removing post history and credentials.".into());
+            self.library.cleanup = Some(
+                "The brand was removed. Check storage and reopen Post Them all to repair \
+                 the backup and finish removing post history and credentials."
+                    .into(),
+            );
         } else if let Err(error) = self.finish_deletion(vault) {
             self.library.cleanup = Some(error);
         }
@@ -695,11 +739,9 @@ impl Repository {
         let mut pending = Vec::new();
         for retired in &self.retiring {
             // X can have a pending verification even without a connected profile.
-            let x = retired.key(X);
-            let staged = [format!("{x}/setup"), format!("{x}/rotation")];
             let connected = retired.profiles.keys().map(|p| retired.key(*p));
             let mut failed = crate::posts::purge_brand(&self.dir, &retired.id).is_err();
-            for key in staged.into_iter().chain(connected) {
+            for key in retired.staged_x_keys().chain(connected) {
                 if vault.remove(&key).is_err() {
                     failed = true;
                 }
@@ -717,7 +759,10 @@ impl Repository {
             .map_err(|_| "Check storage and reopen Post Them all to finish credential cleanup.")?;
         }
         if !self.retiring.is_empty() {
-            return Err("Post history or credentials from deleted brands are pending removal. Check local storage, unlock your credential store and reopen Post Them all to retry.".into());
+            return Err(
+                "Post history or credentials from deleted brands are pending removal. \
+                 Check local storage, unlock your credential store and reopen Post Them all to retry.".into(),
+            );
         }
         self.library.cleanup = None;
         Ok(())
@@ -751,7 +796,8 @@ impl Repository {
         let matches = |b: &Brand| {
             current.profiles.get(&p) == b.profiles.get(&p) && current.key(p) == b.key(p)
         };
-        let retired = if matches(&after) {
+        let committed = matches(&after);
+        let retired = if committed {
             &before
         } else if matches(&before) {
             &after
@@ -762,14 +808,18 @@ impl Repository {
             );
         };
 
-        if retired.profiles.contains_key(&p)
-            && (!current.profiles.contains_key(&p) || current.key(p) != retired.key(p))
-        {
-            if p == X {
-                vault.remove(&format!("{}/rotation", retired.key(p)))?;
-                vault.remove(&format!("{}/setup", retired.key(p)))?;
+        // BR-07. Setup belongs to the before slot even on first connection.
+        // On rollback it must remain available to resume verification. Keep
+        // the change record until every removal succeeds, including on restart.
+        if !current.profiles.contains_key(&p) || current.key(p) != retired.key(p) {
+            if committed && p == X {
+                for key in retired.staged_x_keys() {
+                    vault.remove(&key)?;
+                }
             }
-            vault.remove(&retired.key(p))?;
+            if retired.profiles.contains_key(&p) {
+                vault.remove(&retired.key(p))?;
+            }
         }
         fs::remove_file(path).map_err(|e| e.to_string())?;
         if self.retiring.is_empty() {

@@ -39,6 +39,15 @@ for (const format of process.argv[2].split(",")) {
       !statSync(join(file, "Contents/MacOS/post-them-all")).size
     )
       throw Error("Missing app binary");
+    // NF-08. Validate the app license separately from third-party notices.
+    for (const [name, source] of [
+      ["LICENSE.txt", "LICENSE"],
+      ["TextParser-Licenses.txt", "Resources/TextParser-Licenses.txt"],
+    ]) {
+      const packaged = readFileSync(join(file, "Contents/Resources", name));
+      if (!packaged.equals(readFileSync(source)))
+        throw Error("Incorrect packaged license " + name);
+    }
   } else {
     if (!info.isFile() || !info.size) throw Error("Empty installer " + file);
     files.push(file);

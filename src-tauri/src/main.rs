@@ -22,11 +22,11 @@ use service::{Candidate, Desktop};
 
 #[tauri::command]
 fn library(app: State<Desktop>) -> Result<Library> {
-    Ok(app.snapshot()?.repo.library)
+    app.read(|repo| Ok(repo.library.clone()))
 }
 #[tauri::command]
 fn history(app: State<Desktop>) -> Result<Status> {
-    Ok(app.snapshot()?.repo.journal.status())
+    app.read(|repo| Ok(repo.journal.status()))
 }
 #[tauri::command]
 async fn retry_startup(app: State<'_, Desktop>, backup: Option<bool>) -> Result<()> {
@@ -63,11 +63,7 @@ async fn delete_brand(
         if state.candidate.as_ref().is_some_and(|c| c.id == id) {
             state.candidate = None;
         }
-        if state
-            .last
-            .as_ref()
-            .is_some_and(|(_, owner, _)| owner == &id)
-        {
+        if state.last.as_ref().is_some_and(|last| last.brand == id) {
             state.last = None;
         }
         Ok(state.repo.library.clone())
@@ -241,16 +237,28 @@ async fn confirm_connection(
     accept: bool,
 ) -> Result<Library> {
     app.live()?;
-    app.run(Uuid::new_v4().to_string(),move|state,_,_|{
-        let c=state.candidate.as_ref().filter(|c|c.ticket==ticket).ok_or("Verification expired. Verify this account again.")?;
-        let r=&mut state.repo;
-        if accept{
-            check_slot(r,&c.id,c.platform,&c.expected)?;
-            if c.revision!=r.library.revision{return Err("Brand settings changed. Verify this channel again.".into())}
-            r.connect(&NativeVault,&c.id,c.platform,Some((c.profile.clone(),c.credential.clone())))?;
+    app.run(Uuid::new_v4().to_string(), move |state, _, _| {
+        let c = state.candidate.as_ref().filter(|c| c.ticket == ticket)
+            .ok_or("Verification expired. Verify this account again.")?;
+        let r = &mut state.repo;
+        if accept {
+            check_slot(r, &c.id, c.platform, &c.expected)?;
+            if c.revision != r.library.revision {
+                return Err("Brand settings changed. Verify this channel again.".into());
+            }
+            // On acceptance the account-change journal owns setup cleanup.
+            r.connect(
+                &NativeVault,
+                &c.id,
+                c.platform,
+                Some((c.profile.clone(), c.credential.clone())),
+            )?;
+        } else if c.platform == Platform::X && NativeVault.remove(&c.setup).is_err() {
+            r.library.cleanup = Some(
+                "A pending X verification could not be removed. Unlock your credential store and review the channel.".into(),
+            );
         }
-        if c.platform==Platform::X && NativeVault.remove(&c.setup).is_err(){r.library.cleanup=Some("A pending X verification could not be removed. Unlock your credential store and review the channel.".into())}
-        state.candidate=None;
+        state.candidate = None;
         Ok(r.library.clone())
     }).await
 }
@@ -326,7 +334,11 @@ async fn publish(
                 expected.get(&p).ok_or("Confirm all target accounts.")?,
             )?;
         }
-        if state.last.as_ref().is_some_and(|(b, _, _)| b == &batch_id) {
+        if state
+            .last
+            .as_ref()
+            .is_some_and(|last| last.batch == batch_id)
+        {
             return Err("This batch already ran. Review deliveries.".into());
         }
         let attempt_targets = targets.clone();
@@ -365,7 +377,7 @@ async fn publish(
                     history: repo.journal.status(),
                 })
             })?;
-        state.last = Some((batch_id, id, report.clone()));
+        state.remember(batch_id, id, &report);
         Ok(report)
     })
     .await
@@ -413,17 +425,15 @@ async fn list_posts(
     id: String,
     filters: posts::Filters,
 ) -> Result<posts::Page> {
-    let repo = app.snapshot()?.repo;
-    repo.check_active(&id)?;
-    tokio::task::spawn_blocking(move || posts::list(&repo.dir, &id, filters))
+    let dir = app.history_dir(&id)?;
+    tokio::task::spawn_blocking(move || posts::list(&dir, &id, filters))
         .await
         .map_err(|_| "Unable to read post history.")?
 }
 #[tauri::command]
 async fn get_post(app: State<'_, Desktop>, id: String, post_id: String) -> Result<posts::Post> {
-    let repo = app.snapshot()?.repo;
-    repo.check_active(&id)?;
-    tokio::task::spawn_blocking(move || posts::detail(&repo.dir, &id, &post_id))
+    let dir = app.history_dir(&id)?;
+    tokio::task::spawn_blocking(move || posts::detail(&dir, &id, &post_id))
         .await
         .map_err(|_| "Unable to read post history.")?
 }
@@ -439,6 +449,7 @@ async fn delete_post(
         if !confirmed {
             return Err("Confirm removal of the history entry.".into());
         }
+        r.journal.preserve_confirmations(&id)?;
         posts::delete(&r.dir, &id, &post_id)
     })
     .await
@@ -453,12 +464,7 @@ async fn open_post(
     app.live()?;
     app.change(move |r| {
         r.check_active(&id)?;
-        let url = posts::detail(&r.dir, &id, &post_id)?
-            .channels
-            .into_iter()
-            .find(|c| c.platform == platform)
-            .and_then(|c| c.link)
-            .ok_or("This post has no available link.")?;
+        let url = posts::post_link(&r.dir, &id, &post_id, platform)?;
         open::that_detached(url).map_err(|_| "Could not open the post.".into())
     })
     .await

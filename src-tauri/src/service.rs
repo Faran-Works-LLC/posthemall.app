@@ -2,7 +2,6 @@
 use super::*;
 pub const INTERRUPTED: &str = "Operation interrupted. Reopen Post Them all and check Deliveries.";
 const BUSY: &str = "Finish the current operation first.";
-#[derive(Clone)]
 pub struct Candidate {
     pub ticket: String,
     pub profile: Profile,
@@ -13,12 +12,34 @@ pub struct Candidate {
     pub revision: u64,
     pub setup: String,
 }
-#[derive(Clone)]
+// RC-03. Keep only the last batch's outcomes. Reconciliation always
+// attaches the current journal, which may have changed since the send.
+pub struct LastPublish {
+    pub batch: String,
+    pub brand: String,
+    post_id: Option<String>,
+    results: publish::Outcomes,
+    keys: BTreeMap<Platform, String>,
+}
+
 pub struct Work {
     pub repo: Repository,
     pub candidate: Option<Candidate>,
-    pub last: Option<(String, String, Report)>,
+    pub last: Option<Arc<LastPublish>>,
 }
+
+impl Work {
+    pub fn remember(&mut self, batch: String, brand: String, report: &Report) {
+        self.last = Some(Arc::new(LastPublish {
+            batch,
+            brand,
+            post_id: report.post_id.clone(),
+            results: report.results.clone(),
+            keys: report.keys.clone(),
+        }));
+    }
+}
+
 struct Reservation {
     id: String,
     cancel: watch::Sender<bool>,
@@ -37,7 +58,17 @@ pub struct Desktop {
 fn initial(dir: PathBuf, smoke: bool) -> Result<Work> {
     let repo = if smoke {
         let mut r = Repository::isolated(dir.clone())?;
-        let sample = serde_json::json!({"revision":2,"legacy":[],"records":{"sample":{"brand":r.library.active,"platform":"X","account":"Sample","started":1,"postId":null}}});
+        let sample = serde_json::json!({
+            "revision": 2,
+            "legacy": [],
+            "records": {"sample": {
+                "brand": r.library.active,
+                "platform": "X",
+                "account": "Sample",
+                "started": 1,
+                "postId": null
+            }}
+        });
         for file in ["pending.json", "pending.backup.json"] {
             std::fs::write(dir.join(file), sample.to_string()).map_err(|e| e.to_string())?;
         }
@@ -105,8 +136,19 @@ impl Desktop {
     pub fn busy(&self) -> bool {
         self.lock().running.is_some()
     }
-    pub fn snapshot(&self) -> Result<Work> {
-        self.lock().state.clone()
+    // Project just the requested data under the lock. No disk or network I/O
+    // here, and no reader needs a copy of the pending verification credential.
+    pub fn read<T>(&self, project: impl FnOnce(&Repository) -> Result<T>) -> Result<T> {
+        let guard = self.lock();
+        let state = guard.state.as_ref().map_err(Clone::clone)?;
+        project(&state.repo)
+    }
+
+    pub fn history_dir(&self, id: &str) -> Result<PathBuf> {
+        self.read(|repo| {
+            repo.check_active(id)?;
+            Ok(repo.dir.clone())
+        })
     }
     pub fn cancel(&self, id: &str) {
         if let Some(op) = &self.lock().running
@@ -123,13 +165,15 @@ impl Desktop {
         let state = guard.state.as_ref().map_err(Clone::clone)?;
         state.repo.check_active(id)?;
         let history = state.repo.journal.status();
-        if let Some((b, brand, report)) = &state.last
-            && b == batch
-            && brand == id
+        if let Some(last) = &state.last
+            && last.batch == batch
+            && last.brand == id
         {
             return Ok(Some(Report {
+                post_id: last.post_id.clone(),
+                results: last.results.clone(),
+                keys: last.keys.clone(),
                 history,
-                ..report.clone()
             }));
         }
         let mut report = Report {
@@ -200,7 +244,12 @@ impl Desktop {
             if inner.running.is_some() {
                 return Err(BUSY.into());
             }
-            let snapshot = inner.state.clone()?;
+            let current = inner.state.as_mut().map_err(|e| e.clone())?;
+            let snapshot = Work {
+                repo: current.repo.clone(),
+                candidate: current.candidate.take(),
+                last: current.last.clone(),
+            };
             inner.running = Some(Reservation {
                 id: id.clone(),
                 cancel,

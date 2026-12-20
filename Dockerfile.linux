@@ -28,6 +28,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features tauri/custom-protocol && \
     test -s "$package" && test "$(dpkg-deb -f "$package" Architecture)" = "$arch" && \
     test "$(dpkg-deb -f "$package" Version)" = "$version" && \
+    dpkg-deb -x "$package" /tmp/payload && \
+    cmp LICENSE "/tmp/payload/usr/lib/Post Them all/LICENSE.txt" && \
+    cmp Resources/TextParser-Licenses.txt "/tmp/payload/usr/lib/Post Them all/TextParser-Licenses.txt" && \
     mkdir /out && cp "$package" /out/ && test "$(find /out -name '*.deb' | wc -l)" -eq 1
 
 FROM scratch

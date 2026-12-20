@@ -78,13 +78,26 @@ try {
           })),
         }))
       : [];
+    if (location.search.includes("namesakes")) {
+      // Same displayed name, different Facebook Page. Keep the saved identity.
+      lib.brands[1].profiles.Facebook = {
+        ...lib.brands[1].profiles.Facebook,
+        id: "234567890123456789",
+      };
+    }
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       unregisterCallback: () => {},
       invoke: async (cmd, args) => {
         if (cmd === "add_brand" || cmd === "rename_brands") {
           const names = cmd === "add_brand" ? [args.name] : args.names;
-          if (names.some((n) => Array.from(n.trim()).length > 40))
+          if (
+            names.some(
+              (n) =>
+                Array.from(n.trim()).length > 40 ||
+                /[\u2028\u2029]/u.test(n.trim()),
+            )
+          )
             throw Error("Enter a brand name of 1–40 characters on one line.");
         }
         switch (cmd) {
@@ -120,6 +133,15 @@ try {
           case "history":
             return structuredClone(history);
           case "restore_history":
+            if (location.search.includes("rebuild")) {
+              history.records.recovered = {
+                brand: lib.active,
+                platform: "X",
+                account: "Saved account (77)",
+                started: 1797200000,
+                postId: null,
+              };
+            }
             history.blocked = false;
             return structuredClone(history);
           case "retry_startup":
@@ -195,6 +217,22 @@ try {
               )
             )
               throw Error("missing account checks");
+            if (location.search.startsWith("?prior")) {
+              const state = location.search.slice(1);
+              const postId = state === "priorSent" ? "112233" : null;
+              history.records.old = {
+                brand: args.id,
+                platform: "X",
+                account: "Studio North (10)",
+                started: 1797200000,
+                postId,
+              };
+              return {
+                results: { X: { state, detail: postId } },
+                keys: { X: "old" },
+                history: structuredClone(history),
+              };
+            }
             if (location.search.startsWith("?matched"))
               return {
                 results: {
@@ -242,6 +280,10 @@ try {
             return window.delivered;
           }
           case "review":
+            if (location.search.includes("lateConfirmation")) {
+              history.records[args.key].postId = "998877";
+              throw Error("Post history confirms this delivery.");
+            }
             if (!history.records[args.key] || history.records[args.key].postId)
               throw Error("invalid delivery");
             if (args.found)
@@ -397,6 +439,70 @@ try {
   assert.deepEqual(await selectedChannels(), ["X"]);
   assert.deepEqual(await page.evaluate(() => window.posts), []);
 
+  // RC-01 / RC-03. A late confirmation overrides a stale missing decision.
+  for (const deliveries of [true, false]) {
+    await page.goto(server.resolvedUrls.local[0] + "?lateConfirmation");
+    await click(/Brand 2 4 of 4/);
+    await editor.fill("Already sent");
+    await click("Instagram");
+    await click("Publish now");
+    if (deliveries) {
+      await click("Back to draft");
+      await click(/Deliveries/);
+    }
+    await click("Review");
+    await click("I checked and it’s missing");
+    await page.getByText("Published · 998877").waitFor();
+    assert.equal(await button("Review").count(), 0);
+    assert.equal(await page.evaluate(() => window.posts.length), 1);
+    // The recovered ID must also reach the draft before retrying Facebook.
+    if (deliveries) {
+      await click("Close");
+      assert.deepEqual(await selectedChannels(), ["Facebook"]);
+      await click("Publish now");
+      await button("Done").waitFor();
+      await click("Done");
+      assert.equal(await editor.inputValue(), "");
+      assert.deepEqual(await page.evaluate(() => window.posts[1][1]), [
+        "Facebook",
+      ]);
+    }
+  }
+  // CO-02. Test a connected destination so a missing account can't hide
+  // disagreements between WebView whitespace and native validation.
+  await page.goto(server.resolvedUrls.local[0]);
+  await click(/Brand 2 4 of 4/);
+  await click("Deselect all");
+  await click("X");
+  for (const blank of [
+    " ",
+    "\t",
+    "\u0085",
+    "\u2028\u2029",
+    "\ufeff",
+    "\u00a0\u0085\ufeff",
+  ]) {
+    await editor.fill(blank);
+    assert.ok(await button("Publish now").isDisabled(), JSON.stringify(blank));
+    await page.getByText("Your post will appear here").waitFor();
+  }
+  await editor.fill("\u0085Hello");
+  assert.ok(await button("Publish now").isEnabled());
+  await editor.fill("");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "photo.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      await page.evaluate(
+        () => document.createElement("canvas").toDataURL().split(",")[1],
+      ),
+      "base64",
+    ),
+  });
+  await page.getByLabel("Remove image").waitFor();
+  assert.ok(await button("Publish now").isEnabled());
+  assert.deepEqual(await page.evaluate(() => window.posts), []);
+
   // PB-01 / PB-07 / RC-05. Dismissal only removes its own receipt.
   for (const chooseInstagram of [true, false]) {
     await page.goto(server.resolvedUrls.local[0] + "?dismiss");
@@ -422,6 +528,40 @@ try {
     assert.deepEqual(await page.evaluate(() => window.posts), [
       ["1", ["X", "Facebook", "LinkedIn"], "Keep my choices"],
     ]);
+  }
+  // RC-04 / RC-05 / PB-07. A single local match keeps the receipt and draft.
+  for (const state of ["priorSent", "priorUnknown"]) {
+    await page.goto(server.resolvedUrls.local[0] + "?" + state);
+    await click(/Brand 2 4 of 4/);
+    await click("Deselect all");
+    await click("X");
+    await editor.fill("Earlier post");
+    await click("Publish now");
+    await page.getByText("Nothing new was sent").waitFor();
+    await page
+      .getByText(
+        state === "priorSent"
+          ? /Already published · 112233/
+          : /earlier delivery is uncertain/,
+      )
+      .waitFor();
+    assert.equal(await button("Done").count(), 0);
+    assert.equal(await button("Retry failed").count(), 0);
+    await click("Back to draft");
+    assert.equal(await editor.inputValue(), "Earlier post");
+    assert.deepEqual(await selectedChannels(), []);
+    assert.ok(await button("Publish now").isDisabled());
+    await click(/Deliveries/);
+    if (state === "priorSent") {
+      await page.getByText("Published · 112233").waitFor();
+      await click("Dismiss");
+    } else {
+      await button("Review").waitFor();
+    }
+    await click("Close");
+    assert.equal(await editor.inputValue(), "Earlier post");
+    assert.deepEqual(await selectedChannels(), []);
+    assert.deepEqual(await page.evaluate(() => window.posts), []);
   }
   for (const state of ["matchedSent", "matchedUnknown"]) {
     await page.goto(server.resolvedUrls.local[0] + "?" + state);
@@ -451,6 +591,16 @@ try {
   await click("Resume publishing");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   assert.equal(await button(/Publishing paused/).count(), 0);
+  // NF-03 / RC-03. Offer review immediately after resuming.
+  await page.goto(server.resolvedUrls.local[0] + "?blocked-rebuild");
+  await click(/Publishing paused/);
+  await page.getByRole("checkbox").check();
+  await click("Resume publishing");
+  await page.getByText("X · Saved account (77)").waitFor();
+  await click("Review");
+  await click("I found the post");
+  await page.getByText("Published · Confirmed by you").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.posts), []);
   await page.goto(server.resolvedUrls.local[0] + "?conflict");
   await click(/Brand 2 4 of 4/);
   await page.getByText("Post to Brand 2").waitFor();
@@ -493,10 +643,12 @@ try {
   assert.ok(await button("Create brand").isDisabled());
   const name = page.getByRole("textbox", { name: "Brand name", exact: true });
   // BR-02. Let the native validator see the whole name.
-  await name.fill("x".repeat(41));
-  await click("Create brand");
-  await page.getByText(/1–40 characters/).waitFor();
-  assert.equal(await name.inputValue(), "x".repeat(41));
+  for (const invalid of ["x".repeat(41), "Rose\u2028Studio"]) {
+    await name.fill(invalid);
+    await click("Create brand");
+    await page.getByText(/1–40 characters/).waitFor();
+    assert.equal(await name.inputValue(), invalid);
+  }
   await name.fill("brand 1");
   await click("Create brand");
   await page.getByText(/already exists/).waitFor();
@@ -523,10 +675,12 @@ try {
   await page.screenshot({ path: ".build/ten-brands.png" });
   await click("Manage brands");
   const renameField = page.getByLabel("Brand 10 name");
-  await renameField.fill("🌿".repeat(41));
-  await click("Save brands");
-  await page.getByText(/1–40 characters/).waitFor();
-  assert.equal(await renameField.inputValue(), "🌿".repeat(41));
+  for (const invalid of ["🌿".repeat(41), "Rose\u2029Studio"]) {
+    await renameField.fill(invalid);
+    await click("Save brands");
+    await page.getByText(/1–40 characters/).waitFor();
+    assert.equal(await renameField.inputValue(), invalid);
+  }
   await renameField.fill("West Studio");
   await click("Save brands");
   await page.getByText("Post to West Studio").waitFor();
@@ -592,6 +746,30 @@ try {
   await name.fill("Additional");
   await click("Create brand");
   await page.getByText("Post to Additional").waitFor();
+  // CO-01 / HI-01 / HI-04 / NF-05. Same name, different Page IDs.
+  await page.setViewportSize({ width: 900, height: 620 });
+  await page.goto(server.resolvedUrls.local[0] + "?archive-namesakes");
+  await click(/Brand 2 4 of 4/);
+  const currentPage = button("Facebook").getByText("ID 234567890123456789");
+  await currentPage.waitFor();
+  const tops = await page
+    .locator(".destination .row")
+    .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().top));
+  assert.equal(new Set(tops).size, 1);
+  assert.ok(
+    await currentPage.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  );
+  await click("Post history");
+  await page.locator(".post-row").first().click();
+  const pageDetails = page
+    .locator(".past-channel")
+    .filter({ hasText: "Facebook" });
+  await pageDetails.getByText("Facebook · Studio North · ID 10").waitFor();
+  await pageDetails
+    .getByText(/Current account · Studio North · ID 234567890123456789/)
+    .waitFor();
+  assert.ok(await button("Retry failed").isDisabled());
+  assert.deepEqual(await page.evaluate(() => window.posts), []);
   await page.goto(server.resolvedUrls.local[0] + "?archive");
   await click("Post history");
   await page.getByText("No posts saved yet").waitFor();
@@ -618,6 +796,10 @@ try {
   await click("Expand photo");
   await click("Collapse photo");
   await click("Retry failed");
+  await page
+    .locator(".post-confirm")
+    .getByText(/Facebook .*Studio North · ID 10/)
+    .waitFor();
   await click("Publish failed channels");
   await click("Back to history");
   assert.deepEqual(await page.evaluate(() => window.posts), [

@@ -1,12 +1,9 @@
-import { version } from "../package.json";
-import foldLogo from "../graphics/web/fold.png?inline";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import {
   Circle,
   History as HistoryIcon,
-  Info,
   CheckCircle2,
   Image as ImageIcon,
   Link2,
@@ -16,22 +13,17 @@ import {
   Users,
   X,
   ChevronRight,
-  ChevronLeft,
-  Plus,
 } from "lucide-react";
-import { Badge, Logo, Preview } from "./Artwork";
-import {
-  Accounts,
-  AddBrand,
-  DeliveryPanel,
-  Brands,
-  ImageUrl,
-  ResultsPanel,
-  Modal,
-  Warning,
-} from "./Dialogs";
+import { Logo, Preview } from "./Artwork";
+import { ImageUrl, Modal, Warning } from "./Dialogs";
+import { Accounts } from "./Accounts";
+import { AddBrand, Brands } from "./BrandDialogs";
+import { DeliveryPanel, ResultsPanel } from "./DeliveryDialogs";
 import {
   afterPublish,
+  matchedReceipt,
+  hasPostText,
+  accountLabel,
   identity,
   operationId,
   maxBytes,
@@ -40,10 +32,9 @@ import {
   type History,
   type Report,
   type Keys,
-  failed,
+  type Replay,
   fresh,
-  issue,
-  lengthOf,
+  measureDraft,
   limits,
   message,
   payload,
@@ -56,8 +47,10 @@ import {
   type Results,
   type Outcome,
 } from "./model";
+import { BrandSwitcher, Wordmark } from "./Navigation";
 import "./style.css";
-import { PostHistory, type Replay } from "./PostHistory";
+import { PostHistory } from "./PostHistory";
+import { afterAccountChange, afterReview, planPublish } from "./drafts";
 
 type Panel =
   | "addBrand"
@@ -68,151 +61,6 @@ type Panel =
   | "accounts"
   | "results"
   | "notice";
-function BrandSwitcher({
-  library,
-  busy,
-  switchBrand,
-  add,
-}: {
-  library: Library;
-  busy: boolean;
-  switchBrand: (id: string) => void;
-  add: () => void;
-}) {
-  const rail = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
-  function measure() {
-    const el = rail.current;
-    if (!el) return;
-    const left = el.scrollLeft > 1;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-    setEdges((prev) =>
-      prev.left === left && prev.right === right ? prev : { left, right },
-    );
-  }
-  useEffect(() => {
-    const el = rail.current!;
-    const reveal = () => {
-      // Fit whole cards between the arrows, even in a narrow window.
-      const gap = parseFloat(getComputedStyle(el).columnGap);
-      const visible = Math.max(
-        1,
-        Math.floor((el.clientWidth + gap) / (188 + gap)),
-      );
-      const cardWidth = Math.floor((el.clientWidth + gap) / visible - gap);
-      el.style.setProperty("--card-width", cardWidth + "px");
-      el.querySelector('[aria-pressed="true"]')?.scrollIntoView({
-        inline: "nearest",
-        block: "nearest",
-      });
-      measure();
-    };
-    const observer = new ResizeObserver(reveal);
-    observer.observe(el);
-    reveal();
-    return () => observer.disconnect();
-  }, [library.active, library.brands.length]);
-  function page(direction: number) {
-    const el = rail.current!;
-    el.scrollBy({
-      left: direction * el.clientWidth * 0.85,
-      behavior: "smooth",
-    });
-  }
-  const overflow = edges.left || edges.right;
-  return (
-    <div className="brand-switcher" role="group" aria-label="Brands">
-      {overflow && (
-        <button
-          className="icon"
-          aria-label="Previous brands"
-          disabled={!edges.left}
-          onClick={() => page(-1)}
-        >
-          <ChevronLeft />
-        </button>
-      )}
-      <div className="brands" ref={rail} onScroll={measure}>
-        {library.brands.map((b, i) => (
-          <button
-            key={b.id}
-            title={b.name}
-            aria-pressed={library.active === b.id}
-            disabled={busy}
-            onClick={() => switchBrand(b.id)}
-          >
-            <Badge name={b.name} i={i} />
-            <div>
-              <b>{b.name}</b>
-              <small>
-                {library.repair.includes(i)
-                  ? "Repair required"
-                  : Object.keys(b.profiles).length +
-                    " of " +
-                    platforms.length +
-                    " connected"}
-              </small>
-            </div>
-            {library.active === b.id && <CheckCircle2 className="check" />}
-          </button>
-        ))}
-      </div>
-
-      {overflow && (
-        <button
-          className="icon"
-          aria-label="Next brands"
-          disabled={!edges.right}
-          onClick={() => page(1)}
-        >
-          <ChevronRight />
-        </button>
-      )}
-      <button className="add-brand" disabled={busy} onClick={add}>
-        <Plus />
-        Add brand
-      </button>
-    </div>
-  );
-}
-
-function Wordmark({ disabled = false }: { disabled?: boolean }) {
-  const [about, setAbout] = useState(false);
-  const close = () => setAbout(false);
-  return (
-    <div className="app-identity">
-      <div className="wordmark">
-        <img src={foldLogo} width="46" height="46" alt="" />
-        Post Them all
-      </div>
-      <button
-        className="icon"
-        disabled={disabled}
-        title="About Post Them all"
-        aria-label="About Post Them all"
-        onClick={() => setAbout(true)}
-      >
-        <Info />
-      </button>
-      {about && (
-        <Modal label="About Post Them all" close={close}>
-          <div className="about-app">
-            <img src={foldLogo} width="72" height="72" alt="" />
-            <h2>Post Them all</h2>
-            <p>Version {version}</p>
-            <p>Faran Works LLC</p>
-            <small>Support</small>
-            <strong>support@faran.works</strong>
-            <button className="primary" onClick={close}>
-              Close
-            </button>
-          </div>
-        </Modal>
-      )}
-    </div>
-  );
-}
-
 function App() {
   const [lib, setLib] = useState<Library>();
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -251,6 +99,13 @@ function App() {
       wait(false);
     }
   }
+  const records = useMemo(
+    () =>
+      Object.entries(history?.records ?? {})
+        .filter(([, r]) => r.brand === lib?.active)
+        .sort((a, b) => b[1].started - a[1].started),
+    [history, lib?.active],
+  );
   if (!lib || !history)
     return (
       <main className="startup">
@@ -350,8 +205,9 @@ function App() {
         {brandDialog}
       </main>
     );
-  const brand = library.brands.find((b) => b.id === id)!;
-  if (!brand || library.repair.includes(library.brands.indexOf(brand)))
+  const brandIndex = library.brands.findIndex((b) => b.id === id);
+  const brand = library.brands[brandIndex];
+  if (!brand || library.repair.includes(brandIndex))
     return (
       <main className="startup">
         <Wordmark />
@@ -424,9 +280,6 @@ function App() {
   const draft = drafts[id] ?? fresh();
   const conflicts = library.conflicts[id] ?? [];
   const conflict = draft.selected.find((p) => conflicts.includes(p));
-  const records = Object.entries(history.records)
-    .filter(([, r]) => r.brand === id)
-    .sort((a, b) => b[1].started - a[1].started);
   const { text, selected, photo } = draft;
   function change(patch: Partial<Draft>) {
     if (busy) return;
@@ -444,11 +297,7 @@ function App() {
     show("accounts");
   }
   const missing = selected.filter((p) => !brand.profiles[p]);
-  const shortest = platforms
-    .filter((p) => selected.includes(p))
-    .sort((a, b) => limits[a] - limits[b])[0];
-  const count = shortest ? lengthOf(shortest, text) : Array.from(text).length;
-  const problem = issue(draft);
+  const { shortest, count, problem } = measureDraft(draft);
   const ready =
     !history.blocked &&
     !selected.some((p) => shared.includes(p)) &&
@@ -456,7 +305,7 @@ function App() {
     !!selected.length &&
     !missing.length &&
     !problem &&
-    (!!text.trim() || !!photo);
+    (hasPostText(text) || !!photo);
   async function switchBrand(next: string) {
     if (busy || id === next) return;
     wait(true);
@@ -491,35 +340,19 @@ function App() {
   async function publish(retrying: boolean, past?: Replay) {
     if (busy || (!past && !retrying && !ready)) return;
     const archived = retrying ? replay : past;
-    let source = archived?.draft ?? draft;
-    const targets = retrying ? failed(results) : source.selected;
+    const { source, targets, retryPostId, previous, priorKeys } = planPublish(
+      draft,
+      archived,
+      retrying ? { postId, results, keys } : undefined,
+    );
     if (!targets.length) return;
-    const retryPostId =
-      archived?.id ??
-      (retrying
-        ? postId
-        : targets.every((p) => draft.batch?.results[p]?.state === "failed")
-          ? draft.batch?.postId
-          : undefined);
-    // Adding new destinations starts a new entry. Keep the older entry’s
-    // failures in history so they cannot be retried against this new ID.
-    if (
-      !retrying &&
-      !archived &&
-      source.batch &&
-      !retryPostId &&
-      targets.some((p) => source.batch?.results[p]?.state !== "failed")
-    ) {
-      source = { ...source, batch: undefined };
+    if (!archived && source !== draft)
       setDrafts((prev) => ({ ...prev, [id]: source }));
-    }
     setReplay(archived);
     track(retryPostId);
     const run = ++sequence.current;
     const batchId = operationId();
     setOperation(batchId);
-    const previous = retrying ? results : (source.batch?.results ?? {});
-    const priorKeys = retrying ? keys : (source.batch?.keys ?? {});
     setKeys(priorKeys);
     const checking: Results = { ...previous };
     targets.forEach((p) => (checking[p] = { state: "checking" }));
@@ -534,6 +367,12 @@ function App() {
       observed[p] = status;
       update((old) => ({ ...old, [p]: status }));
     };
+    function applyReport(report: Report, fallback: Results) {
+      track(report.postId ?? retryPostId);
+      setHistory(report.history);
+      setKeys({ ...priorKeys, ...report.keys });
+      update({ ...fallback, ...report.results });
+    }
     try {
       const response = await invoke<Report>("publish", {
         submission: {
@@ -548,10 +387,7 @@ function App() {
         },
         progress,
       });
-      track(response.postId ?? retryPostId);
-      setHistory(response.history);
-      setKeys({ ...priorKeys, ...response.keys });
-      update({ ...previous, ...response.results });
+      applyReport(response, previous);
     } catch (e) {
       const preflight =
         typeof e === "object" && e && "preflight" in e
@@ -582,11 +418,9 @@ function App() {
             if (!report)
               await new Promise((resolve) => setTimeout(resolve, 350));
           } while (!report);
-          track(report.postId ?? retryPostId);
-          setHistory(report.history);
-          setKeys({ ...priorKeys, ...report.keys });
-          Object.assign(rejected, report.results);
+          applyReport(report, rejected);
           if (targets.every((p) => report.results[p])) warn("");
+          return;
         } catch {
           /* Keep the last known receipts until the app reconnects. */
         }
@@ -602,13 +436,22 @@ function App() {
   async function resolve(platform: Platform, found: boolean) {
     wait(true);
     warn("");
+    const key = keys[platform];
     try {
-      const key = keys[platform];
       if (!key) throw Error("Open Deliveries to review this post.");
       setHistory(await invoke<History>("review", { id, key, found }));
       update({ ...results, [platform]: reviewed(found) });
     } catch (e) {
       warn(message(e));
+      const latest = await invoke<History>("history").catch(() => null);
+      const confirmed = key && latest?.records[key]?.postId;
+      if (latest && confirmed) {
+        setHistory(latest);
+        update({
+          ...results,
+          [platform]: { state: "sent", detail: confirmed },
+        });
+      }
     } finally {
       wait(false);
     }
@@ -618,7 +461,7 @@ function App() {
     const linked = replay && draft.batch?.postId === replay.id;
     const source = replay && !linked ? replay.draft : draft;
     const next = afterPublish(source, results, keys, postId);
-    if (!next.batch) {
+    if (!next.batch && !matchedReceipt(results)) {
       const receipts = { ...source.batch?.keys, ...keys };
       const confirmed = platforms.flatMap((p) =>
         receipts[p] && history?.records[receipts[p]]?.postId
@@ -649,26 +492,9 @@ function App() {
   // A review from the delivery list may refer to an earlier draft or session.
   function historyChanged(log: History, key?: string, recorded?: boolean) {
     setHistory(log);
-    if (!key || !draft.batch) return;
-    const p = platforms.find((p) => draft.batch?.keys[p] === key);
-    if (!p) return;
-    const batch = {
-      postId: draft.batch.postId,
-      keys: { ...draft.batch.keys },
-      results: { ...draft.batch.results },
-    };
-    if (recorded !== undefined) batch.results[p] = reviewed(recorded);
-    if (!log.records[key]) delete batch.keys[p];
-    // Dismissing a receipt is bookkeeping. Only an explicit review can
-    // change the outcome, and it must respect subsequent audience edits.
-    let next: Draft = { ...draft, batch };
-    if (recorded !== undefined) {
-      const resolved = afterPublish(next, batch.results);
-      if (!draft.audienceEdited || !resolved.batch) next = resolved;
-      else if (recorded)
-        next.selected = draft.selected.filter((item) => item !== p);
-    }
-    setDrafts((prev) => ({ ...prev, [id]: next }));
+    if (!key) return;
+    const next = afterReview(draft, log, key, recorded);
+    if (next !== draft) setDrafts((prev) => ({ ...prev, [id]: next }));
   }
   const all = selected.length === platforms.length;
   return (
@@ -754,7 +580,8 @@ function App() {
                   key={p}
                   disabled={busy}
                   className="destination"
-                  title={profile?.name ?? "Not connected"}
+                  title={profile ? accountLabel(profile) : "Not connected"}
+                  aria-description={profile && accountLabel(profile)}
                   aria-label={p}
                   aria-pressed={on}
                   onClick={() => change(toggled(draft, p))}
@@ -775,6 +602,9 @@ function App() {
                         ? "@" + profile.handle
                         : (profile?.name ?? "Not connected")}
                   </small>
+                  {profile && (
+                    <small className="destination-id">ID {profile.id}</small>
+                  )}
                 </button>
               );
             })}
@@ -923,36 +753,13 @@ function App() {
           conflicts={conflicts}
           shared={shared}
           save={(next) => {
-            const changed = platforms.filter(
-              (p) =>
-                identity(brand.profiles[p]) !==
-                identity(next.brands.find((b) => b.id === id)?.profiles[p]),
+            const updated = afterAccountChange(
+              draft,
+              brand,
+              next.brands.find((b) => b.id === id),
             );
-            if (
-              changed.length &&
-              (draft.audienceEdited || draft.text || draft.photo || draft.batch)
-            ) {
-              const selected = draft.selected.filter(
-                (p) => !changed.includes(p),
-              );
-              const batch = draft.batch
-                ? {
-                    postId: draft.batch.postId,
-                    keys: { ...draft.batch.keys },
-                    results: { ...draft.batch.results },
-                  }
-                : undefined;
-              if (batch)
-                for (const p of changed) {
-                  delete batch.keys[p];
-                  delete batch.results[p];
-                }
-              change({
-                selected,
-                batch,
-                preview: selected[0] ?? draft.preview,
-              });
-            }
+            if (updated !== draft)
+              setDrafts((prev) => ({ ...prev, [id]: updated }));
             setLib(next);
           }}
           initial={initial}

@@ -102,15 +102,28 @@ pub async fn authorize(api: &Api, p: Platform, client_id: &str) -> Result<Creden
     .map_err(|e| e.to_string())?;
     open::that_detached(url.as_str().replace('+', "%20"))
         .map_err(|_| "Cannot open your browser.")?;
-    let code=timeout(Duration::from_secs(180),async {
-        loop{
-            let (mut stream,_)=listener.accept().await.map_err(|_|"Sign-in callback failed.")?;
-            if let Ok(Some(result))=timeout(Duration::from_secs(4),callback(&mut stream,&state)).await {
-                let _=stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to Post Them all to finish connecting. You can close this tab.").await;
-                return result
+    const RESPONSE: &str = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: text/plain\r\n",
+        "Cache-Control: no-store\r\n",
+        "Connection: close\r\n\r\n",
+        "Return to Post Them all to finish connecting. You can close this tab."
+    );
+    let code = timeout(Duration::from_secs(180), async {
+        loop {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .map_err(|_| "Sign-in callback failed.")?;
+            let reply = timeout(Duration::from_secs(4), callback(&mut stream, &state)).await;
+            if let Ok(Some(result)) = reply {
+                let _ = stream.write_all(RESPONSE.as_bytes()).await;
+                return result;
             }
         }
-    }).await.map_err(|_|"Sign-in timed out.")??;
+    })
+    .await
+    .map_err(|_| "Sign-in timed out.")??;
     drop(listener);
     api.exchange(
         p,

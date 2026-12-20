@@ -77,6 +77,12 @@ Use GNU Make **from the repository root**. Native npm builds above work without 
 
 These targets write to `dist/binaries/{macos,windows,linux}/`. Use `make binaries OUT=release` to change the output directory. A relative path starts at the repository root.
 
+### Clean older releases
+
+Run `make clean-preview` to see the paths, then `make clean` to permanently remove older desktop packages, source ZIPs, versioned app bundles, checksums and notarization directories. The highest stable `major.minor.patch` found in local build artifacts wins across all platforms. For example, 0.6.10 is newer than 0.6.9. A package version bump alone has no effect.
+
+Build every installer you want to keep first. A newer build for one platform can retire older releases for all platforms. Cleanup stays inside `dist/` and skips symlinks. Older app bundles and signing directories are removed in full, so archive any records you need beforehand.
+
 ## Test changes
 
 Run the following after `npm ci`. These checks use simulated accounts and temporary test data.
@@ -87,6 +93,7 @@ npm test
 cargo test --locked --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
 ```
 
+- Run `node --test Tools/clean-dist.test.mjs` to check cleanup with temporary releases.
 - With Google Chrome installed, `npm run test:ui` exercises the interface in a separate browser profile.
 - After a native release build, run `node Tools/test-native.mjs` in a desktop session to test the packaged WebView and Rust bridge.
 

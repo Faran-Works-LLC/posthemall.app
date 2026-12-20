@@ -307,7 +307,7 @@ async fn uncertain_delivery_survives_restart_and_holds_other_destinations() {
         .send(ORIGINAL, draft(), [X, Facebook].into(), |_, _| {})
         .await
         .unwrap();
-        assert_eq!(second.results[&X], Outcome::Unknown);
+        assert_eq!(second.results[&X], Outcome::PriorUnknown);
         assert_eq!(second.results[&Facebook], Outcome::Held);
         reopened
             .journal
@@ -581,7 +581,7 @@ async fn missing_or_corrupt_history_recovers_then_blocks_until_explicit_review()
     .send(ORIGINAL, draft(), [X].into(), |_, _| {})
     .await
     .unwrap();
-    assert_eq!(result.results[&X], Outcome::Unknown);
+    assert_eq!(result.results[&X], Outcome::PriorUnknown);
     fs::write(&primary, b"broken").unwrap();
     fs::rename(
         dir.path().join("pending.backup.json"),
@@ -607,63 +607,85 @@ async fn missing_or_corrupt_history_recovers_then_blocks_until_explicit_review()
 }
 #[tokio::test]
 async fn confirmed_id_survives_local_failure_and_cannot_be_retried() {
-    let dir = tempdir().unwrap();
-    let mut repo = isolated(dir.path());
-    let vault = FakeVault::default();
-    repo.connect(&vault, ORIGINAL, X, Some(credentials("1", X)))
-        .unwrap();
-    let mut api = Api::new();
-    let path = dir.path().join("pending.json");
-    let broken = path.clone();
-    api.mock = Some(Arc::new(move |req| match req.url().path() {
-        "/2/users/me" => Ok((
-            200,
-            json!({"data":{"id":"1","name":"Test","username":"Test"}}),
-            None,
-        )),
-        "/2/tweets" => {
-            fs::rename(&broken, broken.with_extension("preflight")).unwrap();
-            fs::create_dir(&broken).unwrap();
-            Ok((201, json!({"data":{"id":"998877"}}), None))
+    // RC-01 / RC-03 / RC-05 / HI-01. Only SQLite may have the provider ID.
+    for both in [false, true] {
+        let dir = tempdir().unwrap();
+        let mut repo = isolated(dir.path());
+        let vault = FakeVault::default();
+        repo.connect(&vault, ORIGINAL, X, Some(credentials("1", X)))
+            .unwrap();
+        let mut api = Api::new();
+        let mut paths = vec![dir.path().join("pending.json")];
+        if both {
+            paths.push(dir.path().join("pending.backup.json"));
         }
-        _ => panic!(),
-    }));
-    let result = Batch {
-        repo: &mut repo,
-        api: &api,
-        vault: &vault,
-    }
-    .send(ORIGINAL, draft(), [X].into(), |_, _| {})
-    .await
-    .unwrap();
-    let key = &result.keys[&X];
-    assert_eq!(result.results[&X], Outcome::Sent("998877".into()));
-    assert!(result.history.warning.is_some());
-    assert!(repo.journal.review(ORIGINAL, key, false).is_err());
-    assert!(
-        repo.journal
-            .acknowledge(ORIGINAL, std::slice::from_ref(key))
-            .is_err()
-    );
-    fs::rename(&path, path.with_extension("broken")).unwrap();
-    fs::rename(path.with_extension("preflight"), &path).unwrap();
-    let mut reopened = isolated(dir.path());
-    api.mock = Some(Arc::new(|_| panic!("attempted duplicate post")));
-    let blocked = Batch {
-        repo: &mut reopened,
-        api: &api,
-        vault: &vault,
-    }
-    .send(ORIGINAL, draft(), [X].into(), |_, _| {})
-    .await
-    .unwrap();
-    assert_eq!(blocked.results[&X], Outcome::Sent("998877".into()));
-    assert!(reopened.journal.review(ORIGINAL, key, false).is_err());
-    reopened
-        .journal
-        .acknowledge(ORIGINAL, std::slice::from_ref(key))
+        let broken = paths.clone();
+        api.mock = Some(Arc::new(move |req| match req.url().path() {
+            "/2/users/me" => Ok((
+                200,
+                json!({"data":{"id":"1","name":"Test","username":"Test"}}),
+                None,
+            )),
+            "/2/tweets" => {
+                for path in &broken {
+                    fs::rename(path, path.with_extension("preflight")).unwrap();
+                    fs::create_dir(path).unwrap();
+                }
+                Ok((201, json!({"data":{"id":"998877"}}), None))
+            }
+            _ => panic!(),
+        }));
+        let result = Batch {
+            repo: &mut repo,
+            api: &api,
+            vault: &vault,
+        }
+        .send(ORIGINAL, draft(), [X].into(), |_, _| {})
+        .await
         .unwrap();
-    assert!(!isolated(dir.path()).journal.contains(key));
+        let key = &result.keys[&X];
+        assert_eq!(result.results[&X], Outcome::Sent("998877".into()));
+        assert!(result.history.warning.is_some());
+        assert!(repo.journal.review(ORIGINAL, key, false).is_err());
+        assert!(repo.journal.preserve_confirmations(ORIGINAL).is_err());
+        assert!(
+            repo.journal
+                .acknowledge(ORIGINAL, std::slice::from_ref(key))
+                .is_err()
+        );
+        for path in &paths {
+            fs::rename(path, path.with_extension("broken")).unwrap();
+            fs::rename(path.with_extension("preflight"), path).unwrap();
+        }
+        drop(repo);
+        let mut reopened = isolated(dir.path());
+        assert!(reopened.journal.review(ORIGINAL, key, false).is_err());
+        assert_eq!(
+            reopened.journal.status().records[key].post_id.as_deref(),
+            Some("998877")
+        );
+        // HI-05. The repaired receipt must outlive its history entry.
+        posts::delete(dir.path(), ORIGINAL, result.post_id.as_ref().unwrap()).unwrap();
+        drop(reopened);
+        let mut reopened = isolated(dir.path());
+        api.mock = Some(Arc::new(|_| panic!("attempted duplicate post")));
+        let blocked = Batch {
+            repo: &mut reopened,
+            api: &api,
+            vault: &vault,
+        }
+        .send(ORIGINAL, draft(), [X].into(), |_, _| {})
+        .await
+        .unwrap();
+        assert!(blocked.post_id.is_none());
+        assert_eq!(blocked.results[&X], Outcome::PriorSent("998877".into()));
+        assert!(reopened.journal.review(ORIGINAL, key, false).is_err());
+        reopened
+            .journal
+            .acknowledge(ORIGINAL, std::slice::from_ref(key))
+            .unwrap();
+        assert!(isolated(dir.path()).journal.status().records.is_empty());
+    }
 }
 #[test]
 fn pending_review_is_bound_to_its_brand_without_raw_draft_data() {
@@ -680,8 +702,9 @@ fn pending_review_is_bound_to_its_brand_without_raw_draft_data() {
         &[1, 2, 3],
         "",
     );
+    // Legacy receipts predate SQLite and have no operation ID.
     repo.journal
-        .reserve(brand, &[(Facebook, key.clone())].into(), "batch")
+        .reserve(brand, &[(Facebook, key.clone())].into(), "")
         .unwrap();
     repo.journal.dispatch(&key).unwrap();
     let mut reopened = isolated(dir.path());
@@ -806,6 +829,18 @@ fn interrupted_preparation_is_released_but_dispatch_is_bound_to_exact_attempt() 
     for p in [X, Facebook] {
         brand.profiles.insert(p, credentials("42", p).0);
     }
+    let archive = Archive::begin(
+        dir.path(),
+        brand,
+        &draft(),
+        None,
+        &[X, Facebook].into(),
+        &Attempt {
+            batch: "batch1",
+            retry: None,
+        },
+    )
+    .unwrap();
     repo.journal
         .reserve(
             brand,
@@ -813,6 +848,7 @@ fn interrupted_preparation_is_released_but_dispatch_is_bound_to_exact_attempt() 
             "batch1",
         )
         .unwrap();
+    archive.reserved(2).unwrap();
     repo.journal.dispatch("a").unwrap();
     let mut reopened = isolated(dir.path());
     let j = &mut reopened.journal;
@@ -1073,8 +1109,8 @@ async fn operation_reservation_allows_reads_and_rejects_stale_writers() {
             .await
     });
     ready.await.unwrap();
-    let snapshot = app.snapshot().unwrap();
-    assert_eq!(snapshot.repo.library.active, ORIGINAL);
+    assert_eq!(app.history_dir(ORIGINAL).unwrap(), dir.path());
+    assert!(app.history_dir("other").is_err());
     assert!(app.change(|_| Ok(())).await.is_err());
     assert!(app.reconcile(ORIGINAL, "batch").unwrap().is_none());
     app.cancel("old");
@@ -1082,10 +1118,51 @@ async fn operation_reservation_allows_reads_and_rejects_stale_writers() {
     app.cancel("batch");
     job.await.unwrap().unwrap();
     assert!(!app.busy());
-    let next = app.snapshot().unwrap();
-    assert!(crate::check_slot(&next.repo, ORIGINAL, X, "").is_err());
-    assert!(crate::check_slot(&next.repo, &next.repo.library.active, X, "account:wrong").is_err());
+    app.read(|repo| {
+        assert!(crate::check_slot(repo, ORIGINAL, X, "").is_err());
+        assert!(crate::check_slot(repo, &repo.library.active, X, "account:wrong").is_err());
+        Ok(())
+    })
+    .unwrap();
 }
+// RC-03 / PB-01. Reconciliation retains only matching batch results and
+// observes changes made to the journal since the original response.
+#[tokio::test]
+async fn reconciliation_uses_current_receipts_for_the_matching_batch_only() {
+    let dir = tempdir().unwrap();
+    let app = crate::Desktop::new(dir.path().into(), true);
+    app.run("publish".into(), |state, _, _| {
+        let report = crate::Report {
+            post_id: Some("post".into()),
+            keys: [(X, "sample".into())].into(),
+            results: [(X, Outcome::Unknown)].into(),
+            history: state.repo.journal.status(),
+        };
+        state.remember("publish".into(), ORIGINAL.into(), &report);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    app.change(|repo| repo.journal.review(ORIGINAL, "sample", true))
+        .await
+        .unwrap();
+    let result = app.reconcile(ORIGINAL, "publish").unwrap().unwrap();
+    assert_eq!(result.post_id.as_deref(), Some("post"));
+    assert_eq!(result.keys[&X], "sample");
+    assert_eq!(
+        result.history.records["sample"].post_id.as_deref(),
+        Some("Confirmed by you")
+    );
+    assert!(
+        app.reconcile(ORIGINAL, "other")
+            .unwrap()
+            .unwrap()
+            .results
+            .is_empty()
+    );
+    assert!(app.reconcile("other", "publish").is_err());
+}
+
 #[tokio::test]
 async fn damaged_startup_can_be_retried_without_using_system_preferences() {
     let dir = tempdir().unwrap();
@@ -1096,13 +1173,13 @@ async fn damaged_startup_can_be_retried_without_using_system_preferences() {
     fs::write(&primary, "bad").unwrap();
     fs::write(&mirror, "bad").unwrap();
     let app = crate::Desktop::new(dir.path().into(), false);
-    assert!(app.snapshot().is_err());
+    assert!(app.read(|_| Ok(())).is_err());
     assert!(app.change(|_| Ok(())).await.is_err());
     fs::write(mirror, bytes).unwrap();
     app.reopen(Some(true)).await.unwrap();
-    let ready = app.snapshot().unwrap();
-    assert_eq!(ready.repo.library.brands, repo.library.brands);
-    assert_eq!(ready.repo.library.active, "");
+    let ready = app.read(|repo| Ok(repo.library.clone())).unwrap();
+    assert_eq!(ready.brands, repo.library.brands);
+    assert_eq!(ready.active, "");
     assert!(app.reopen(Some(false)).await.is_err());
 }
 #[cfg(target_os = "macos")]
@@ -1146,7 +1223,7 @@ fn fresh_library_can_grow_past_four_and_reopen_with_separate_accounts() {
         .reserve(&first, &[(X, "prior".into())].into(), "one")
         .unwrap();
     repo.journal.dispatch("prior").unwrap();
-    repo.journal.complete("prior", Some("receipt".into()));
+    repo.journal.complete("prior", Some("654".into()));
     for i in 2..=12 {
         repo.add_brand(&format!("  Shop {i}  ")).unwrap();
         let brand = repo.library.brands.last().unwrap();
@@ -1173,7 +1250,7 @@ fn fresh_library_can_grow_past_four_and_reopen_with_separate_accounts() {
     assert_eq!(reopened.journal.record("prior").unwrap().brand, ORIGINAL);
     assert_eq!(
         reopened.journal.record("prior").unwrap().post_id.as_deref(),
-        Some("receipt")
+        Some("654")
     );
 }
 
@@ -1383,30 +1460,31 @@ async fn receipt_after_deletion_prevents_reposting_on_a_reconnected_account() {
     .send(&id, draft(), [X].into(), |_, _| {})
     .await
     .unwrap();
-    assert_eq!(report.results[&X], Outcome::Sent("654".into()));
+    assert_eq!(report.results[&X], Outcome::PriorSent("654".into()));
     assert_ne!(old, report.keys[&X]);
     repo.journal
         .acknowledge(&id, &[report.keys[&X].clone()])
         .unwrap();
 }
 
+struct Locked;
+impl Vault for Locked {
+    fn read(&self, _: &str) -> Result<Credential> {
+        unreachable!()
+    }
+    fn optional(&self, _: &str) -> Result<Option<Credential>> {
+        unreachable!()
+    }
+    fn save(&self, _: &str, _: &Credential) -> Result<()> {
+        unreachable!()
+    }
+    fn remove(&self, _: &str) -> Result<()> {
+        Err("Locked".into())
+    }
+}
+
 #[test]
 fn locked_vault_removals_are_retried_without_affecting_new_owners() {
-    struct Locked;
-    impl Vault for Locked {
-        fn read(&self, _: &str) -> Result<Credential> {
-            unreachable!()
-        }
-        fn optional(&self, _: &str) -> Result<Option<Credential>> {
-            unreachable!()
-        }
-        fn save(&self, _: &str, _: &Credential) -> Result<()> {
-            unreachable!()
-        }
-        fn remove(&self, _: &str) -> Result<()> {
-            Err("Locked".into())
-        }
-    }
     let dir = tempdir().unwrap();
     let mut repo = with_brands(dir.path(), 2);
     let vault = FakeVault::default();
@@ -1586,6 +1664,10 @@ fn local_history_pagination_search_brand_scope_and_deletion() {
     let list = |filters| posts::list(dir.path(), ORIGINAL, filters).unwrap();
     let page = list(Filters::default());
     assert_eq!(page.posts.len(), 20);
+    for (index, post) in page.posts.iter().enumerate() {
+        assert_eq!(post.id, format!("batch{}", 21 - index));
+        assert_eq!(post.channels.len(), 2);
+    }
     assert!(page.more);
     assert_eq!(
         list(Filters {
@@ -1612,6 +1694,9 @@ fn local_history_pagination_search_brand_scope_and_deletion() {
         ..Default::default()
     });
     assert_eq!(found.posts.len(), 1);
+    // HI-02. A channel filter selects posts but must keep the other outcomes.
+    assert_eq!(found.posts[0].channels.len(), 2);
+    assert_eq!(found.posts[0].channels[0].state, "sent");
     assert!(
         list(Filters {
             until: Some(found.posts[0].created),
@@ -1628,6 +1713,12 @@ fn local_history_pagination_search_brand_scope_and_deletion() {
         .posts
         .is_empty()
     );
+    assert_eq!(
+        posts::post_link(dir.path(), ORIGINAL, "batch0", X).unwrap(),
+        "https://x.com/i/web/status/3"
+    );
+    assert!(posts::post_link(dir.path(), ORIGINAL, "batch0", Facebook).is_err());
+    assert!(posts::post_link(dir.path(), &second, "batch0", X).is_err());
     assert!(posts::detail(dir.path(), &second, "batch0").is_err());
     assert!(posts::delete(dir.path(), &second, "batch0").is_err());
     repo.delete_brand(&vault, ORIGINAL, repo.library.revision, true)
@@ -2235,4 +2326,402 @@ fn brand_names_accept_forty_unicode_characters_and_reject_forty_one() {
     assert_eq!(repo.library.brands[1].name, forty);
     assert!(repo.rename(vec!["New".into(), "🌿".repeat(41)]).is_err());
     assert_eq!(isolated(dir.path()).library.brands[1].name, forty);
+}
+
+// BR-06 / BR-07 / AC-06. Simulate a crash before the setup token is removed.
+#[test]
+fn interrupted_first_x_connection_retires_only_the_committed_setup_slot() {
+    for committed in [false, true] {
+        let dir = tempdir().unwrap();
+        let mut repo = with_brands(dir.path(), 2);
+        let vault = FakeVault::default();
+        let second = repo.library.brands[1].id.clone();
+        repo.connect(&vault, &second, X, Some(credentials("2", X)))
+            .unwrap();
+        let other = repo.library.brands[1].key(X);
+        let before = repo.library.brands[0].clone();
+        let mut after = before.clone();
+        let (profile, auth) = credentials("1", X);
+        after.profiles.insert(X, profile);
+        after.generations.insert(X, Uuid::new_v4().to_string());
+        vault.save("X/setup", &auth).unwrap();
+        vault.save(&after.key(X), &auth).unwrap();
+        write(
+            &repo.change_path(),
+            &Change {
+                before,
+                after: after.clone(),
+                platform: X,
+            },
+        )
+        .unwrap();
+        if committed {
+            repo.library.brands[0] = after.clone();
+            repo.save(repo.library.brands.clone()).unwrap();
+        }
+        drop(repo);
+        let mut repo = isolated(dir.path());
+        assert!(repo.finish_change(&Locked).is_err());
+        assert!(repo.change_path().exists());
+        let mut repo = isolated(dir.path());
+        repo.finish_change(&vault).unwrap();
+        assert_eq!(vault.read("X/setup").is_ok(), !committed);
+        assert_eq!(vault.read(&after.key(X)).is_ok(), committed);
+        repo.delete_brand(&vault, ORIGINAL, repo.library.revision, true)
+            .unwrap();
+        assert!(vault.read(&other).is_ok());
+        assert_eq!(vault.0.lock().unwrap().len(), 1);
+    }
+}
+
+// BR-06 / AC-06. Older versions could erase the change record first.
+#[test]
+fn removal_also_clears_orphaned_first_x_setup_from_older_versions() {
+    for disconnect in [false, true] {
+        let dir = tempdir().unwrap();
+        let mut repo = isolated(dir.path());
+        let vault = FakeVault::default();
+        repo.connect(&vault, ORIGINAL, X, Some(credentials("1", X)))
+            .unwrap();
+        vault.save("X/setup", &credentials("1", X).1).unwrap();
+        if disconnect {
+            repo.connect(&vault, ORIGINAL, X, None).unwrap();
+        } else {
+            repo.delete_brand(&vault, ORIGINAL, repo.library.revision, true)
+                .unwrap();
+        }
+        assert!(vault.0.lock().unwrap().is_empty());
+    }
+}
+
+// RC-01 / RC-03 / NF-03. Validate a copy before using its revision for repair.
+#[test]
+fn malformed_confirmation_cannot_supersede_a_good_copy_or_confirm_history() {
+    for both in [false, true] {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        let (mut repo, archive) = reserved_pair(path);
+        repo.journal.dispatch("fb").unwrap();
+        repo.journal
+            .review(ORIGINAL, &repo.journal.ticket("fb"), true)
+            .unwrap();
+        drop((repo, archive));
+        let file = path.join("pending.json");
+        let mut damaged: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        damaged["records"]["x"]["postId"] = json!(".");
+        damaged["revision"] = json!(damaged["revision"].as_u64().unwrap() + 1);
+        write(&file, &damaged).unwrap();
+        if both {
+            // Simulate an older app already replaying this invalid ID.
+            let db = rusqlite::Connection::open(path.join("posts.sqlite3")).unwrap();
+            db.execute(
+                "UPDATE channels SET status='sent', detail='.' WHERE platform='X'",
+                [],
+            )
+            .unwrap();
+            write(&path.join("pending.backup.json"), &damaged).unwrap();
+        }
+        let repo = isolated(path);
+        assert_eq!(repo.journal.status().blocked, both);
+        if !both {
+            assert!(repo.journal.record("x").unwrap().post_id.is_none());
+            assert_eq!(
+                repo.journal.record("fb").unwrap().post_id.as_deref(),
+                Some("Confirmed by you")
+            );
+            assert_eq!(
+                fs::read(&file).unwrap(),
+                fs::read(path.join("pending.backup.json")).unwrap()
+            );
+        }
+        let post = posts::detail(path, ORIGINAL, "original").unwrap();
+        assert_ne!(post.channels[0].state, "sent");
+    }
+}
+
+// RC-03. A missing decision must recheck history if it was offline at startup.
+#[test]
+fn review_rechecks_a_returning_history_database() {
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    let (repo, archive) = reserved_pair(path);
+    archive.result(X, &Outcome::Sent("123".into())).unwrap();
+    drop((repo, archive));
+    let file = path.join("posts.sqlite3");
+    let backup = path.join("offline");
+    fs::rename(&file, &backup).unwrap();
+    let mut repo = isolated(path);
+    let journal = &mut repo.journal;
+    let key = journal.ticket("x");
+    // HI-01 / RC-03. Browsing history must not replace an offline database.
+    assert!(
+        posts::list(path, ORIGINAL, Filters::default())
+            .unwrap()
+            .posts
+            .is_empty()
+    );
+    assert!(posts::detail(path, ORIGINAL, "original").is_err());
+    assert!(posts::delete(path, ORIGINAL, "original").is_err());
+    assert!(journal.prepare_archive().is_err());
+    assert!(!file.exists());
+    assert!(journal.review(ORIGINAL, &key, false).is_err());
+    fs::rename(backup, file).unwrap();
+    assert!(journal.review(ORIGINAL, &key, false).is_err());
+    assert_eq!(journal.record("x").unwrap().post_id.as_deref(), Some("123"));
+}
+
+// RC-01 / RC-03. Never import another attempt's confirmation, even when
+// the account display name or a provider's post ID happens to match.
+#[test]
+fn restoration_matches_the_operation_brand_platform_and_account() {
+    for change in [
+        "UPDATE channels SET batch='other' WHERE platform='X'",
+        "UPDATE posts SET brand='other'",
+        "UPDATE channels SET platform='Instagram' WHERE platform='X'",
+        "UPDATE channels SET identity='account:99' WHERE platform='X'",
+        "UPDATE channels SET detail='.' WHERE platform='X'",
+    ] {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        let (repo, archive) = reserved_pair(path);
+        archive.result(X, &Outcome::Sent("123".into())).unwrap();
+        drop((repo, archive));
+        let db = rusqlite::Connection::open(path.join("posts.sqlite3")).unwrap();
+        db.execute(change, []).unwrap();
+        let reopened = isolated(path);
+        assert!(reopened.journal.record("x").unwrap().post_id.is_none());
+    }
+}
+
+// RC-03 / HI-01. A malformed confirmation previously copied into SQLite
+// must not suppress a later valid review or remain in the Published filter.
+#[test]
+fn previously_replayed_invalid_id_is_uncertain_until_reviewed() {
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    let (repo, archive) = reserved_pair(path);
+    archive.result(X, &Outcome::Sent(".".into())).unwrap();
+    drop((repo, archive));
+    let mut reopened = isolated(path);
+    let filter = Filters {
+        platform: Some(X),
+        status: Some("unknown".into()),
+        ..Default::default()
+    };
+    assert_eq!(posts::list(path, ORIGINAL, filter).unwrap().posts.len(), 1);
+    let key = reopened.journal.ticket("x");
+    reopened.journal.review(ORIGINAL, &key, true).unwrap();
+    let post = posts::detail(path, ORIGINAL, "original").unwrap();
+    assert_eq!(post.channels[0].detail.as_deref(), Some("Confirmed by you"));
+}
+
+// NF-03 / NF-04 / RC-03 / HI-01. Loss of both copies erases preparation
+// evidence. Only the preflight that never reserved can be retried directly.
+#[test]
+fn resume_rebuilds_reviewable_receipts_before_unblocking() {
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    let (repo, archive) = reserved_pair(path);
+    let brand = &repo.library.brands[0];
+    let x = fingerprint(X, &brand.profiles[&X], "Hello", &[], "");
+    let fb = fingerprint(Facebook, &brand.profiles[&Facebook], "Hello", &[], "");
+    drop(
+        Archive::begin(
+            path,
+            brand,
+            &draft(),
+            None,
+            &[X].into(),
+            &Attempt {
+                batch: "checking",
+                retry: None,
+            },
+        )
+        .unwrap(),
+    );
+    drop((repo, archive));
+    for name in ["pending.json", "pending.backup.json"] {
+        fs::write(path.join(name), b"damaged").unwrap();
+    }
+    let mut repo = isolated(path);
+    let journal = &mut repo.journal;
+    assert!(journal.status().blocked);
+    let db = block_history_updates(path);
+    assert!(journal.restore_after_review().is_err());
+    assert!(journal.status().blocked);
+    assert!(isolated(path).journal.status().blocked);
+    db.execute_batch("DROP TRIGGER reject_update").unwrap();
+    journal.restore_after_review().unwrap();
+    assert!(!journal.status().blocked);
+    let ticket = journal.ticket(&x);
+    for j in [journal.clone(), isolated(path).journal] {
+        assert_eq!(j.ticket(&x), ticket);
+        assert_eq!(j.status().records.len(), 2);
+        for key in [&x, &fb] {
+            let receipt = j.record(key).unwrap();
+            assert_eq!(receipt.batch_id, "original");
+            assert!(receipt.post_id.is_none() && !receipt.preparing);
+        }
+        assert!(
+            posts::detail(path, ORIGINAL, "original")
+                .unwrap()
+                .channels
+                .iter()
+                .all(|c| c.state == "unknown")
+        );
+        assert_eq!(
+            posts::detail(path, ORIGINAL, "checking").unwrap().channels[0].state,
+            "failed"
+        );
+    }
+    assert!(
+        !fs::read_to_string(path.join("pending.json"))
+            .unwrap()
+            .contains("Hello")
+    );
+    let mut reopened = isolated(path);
+    reopened.journal.review(ORIGINAL, &ticket, true).unwrap();
+    reopened
+        .journal
+        .review(ORIGINAL, &reopened.journal.ticket(&fb), false)
+        .unwrap();
+    let final_repo = isolated(path);
+    assert!(final_repo.journal.contains(&x));
+    assert!(!final_repo.journal.contains(&fb));
+    let post = posts::detail(path, ORIGINAL, "original").unwrap();
+    assert_eq!(post.channels[0].state, "sent");
+    assert_eq!(post.channels[1].state, "failed");
+}
+
+// RC-03 / RC-05. Recover previously orphaned attempts with the original
+// media fingerprint, including Instagram's URL, without logging the content.
+#[test]
+fn orphaned_media_attempts_hold_the_exact_original_destinations() {
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    let mut repo = isolated(path);
+    let brand = &mut repo.library.brands[0];
+    let draft = photo();
+    for p in [X, Instagram] {
+        brand.profiles.insert(p, credentials("77", p).0);
+    }
+    let image = draft.photo().unwrap().unwrap();
+    let archive = Archive::begin(
+        path,
+        brand,
+        &draft,
+        Some(&image),
+        &[X, Instagram].into(),
+        &Attempt {
+            batch: "orphan",
+            retry: None,
+        },
+    )
+    .unwrap();
+    archive.reserved(2).unwrap();
+    drop(archive);
+    let reopened = isolated(path);
+    for p in [X, Instagram] {
+        let key = fingerprint(
+            p,
+            &brand.profiles[&p],
+            &draft.text,
+            &image.bytes,
+            draft.remote.as_deref().unwrap(),
+        );
+        assert_eq!(reopened.journal.record(&key).unwrap().batch_id, "orphan");
+    }
+    let json = fs::read_to_string(path.join("pending.json")).unwrap();
+    assert!(!json.contains("Hello") && !json.contains("example.com"));
+}
+
+// BR-02. Reject embedded line breaks on both paths without partially
+// committing another rename or changing the selected brand.
+#[test]
+fn single_line_brand_names_reject_unicode_separators() {
+    let dir = tempdir().unwrap();
+    let mut repo = with_brands(dir.path(), 2);
+    let before = repo.library.clone();
+    for sep in ['\u{2028}', '\u{2029}', '\u{85}', '\n', '\r', '\t'] {
+        let invalid = format!("Rose{sep}Studio");
+        assert!(repo.add_brand(&invalid).is_err(), "{sep:?}");
+        assert!(repo.rename(vec!["New".into(), invalid]).is_err(), "{sep:?}");
+    }
+    let saved = isolated(dir.path()).library;
+    assert_eq!(saved.brands, before.brands);
+    assert_eq!(saved.active, before.active);
+    assert_eq!(saved.revision, before.revision);
+}
+
+// BR-02. Apply full Unicode case folding to the comparison key only.
+#[test]
+fn brand_names_match_case_variants_without_rewriting_display_names() {
+    let dir = tempdir().unwrap();
+    let mut repo = isolated(dir.path());
+    for (display, variant) in [
+        ("ΣΟΣ", "σοσ"),
+        ("ΣΟΣ", "σος"),
+        ("Straße", "STRASSE"),
+        ("Studio", "studio"),
+    ] {
+        repo.rename(vec![display.into()]).unwrap();
+        assert!(
+            repo.add_brand(&format!(" {variant} ")).is_err(),
+            "{variant}"
+        );
+    }
+    repo.add_brand("Other").unwrap();
+    for (display, variant) in [("ΣΟΣ", "σοσ"), ("σος", "ΣΟΣ"), ("Straße", "STRASSE")] {
+        assert!(repo.rename(vec![display.into(), variant.into()]).is_err());
+    }
+    let forty = "ß".repeat(40);
+    repo.rename(vec![" Straße ".into(), forty.clone()]).unwrap();
+    let mut reopened = isolated(dir.path());
+    assert_eq!(reopened.library.brands[0].name, "Straße");
+    assert_eq!(reopened.library.brands[1].name, forty);
+    assert!(reopened.add_brand("strasse").is_err());
+    assert!(reopened.add_brand("Stråße").is_ok());
+}
+
+// CO-02 / PB-02. Even a direct native request cannot publish blank text.
+#[tokio::test]
+async fn blank_drafts_stop_before_history_or_network() {
+    let dir = tempdir().unwrap();
+    let mut repo = isolated(dir.path());
+    let vault = FakeVault::default();
+    repo.connect(&vault, ORIGINAL, X, Some(credentials("42", X)))
+        .unwrap();
+    let mut api = Api::new();
+    api.mock = Some(Arc::new(|_| panic!("contacted provider for blank draft")));
+    for text in [
+        "",
+        " \t\n",
+        "\u{85}",
+        "\u{2028}\u{2029}",
+        "\u{feff}",
+        "\u{a0}\u{85}\u{feff}",
+    ] {
+        let result = Batch {
+            repo: &mut repo,
+            vault: &vault,
+            api: &api,
+        }
+        .send(
+            ORIGINAL,
+            Draft {
+                text: text.into(),
+                ..draft()
+            },
+            [X].into(),
+            |_, _| {},
+        )
+        .await;
+        assert_eq!(
+            result.err().as_deref(),
+            Some("Select channels and add content."),
+            "{text:?}"
+        );
+    }
+    assert!(!dir.path().join("posts.sqlite3").exists());
+    assert!(repo.journal.status().records.is_empty());
 }

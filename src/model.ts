@@ -30,6 +30,10 @@ export type Profile = {
   id: string;
   organization: boolean;
 };
+export const accountLabel = (profile: Profile) =>
+  [profile.name, profile.handle && "@" + profile.handle, "ID " + profile.id]
+    .filter(Boolean)
+    .join(" · ");
 export type Brand = {
   id: string;
   name: string;
@@ -60,12 +64,15 @@ export type Draft = {
   preview: Platform;
   batch?: Batch;
 };
+export type Replay = { id: string; draft: Draft };
 export type Outcome = {
   state:
     | "checking"
     | "preparing"
     | "sending"
     | "unknown"
+    | "priorSent"
+    | "priorUnknown"
     | "matchedSent"
     | "matchedUnknown"
     | "held"
@@ -110,19 +117,34 @@ export function toggled(draft: Draft, p: Platform): Draft {
           : p,
   };
 }
+// CO-02. Match native Unicode whitespace plus the byte order mark.
+// JavaScript trim() alone misses the next-line character U+0085.
+export const hasPostText = (text: string) =>
+  /[^\p{White_Space}\uFEFF]/u.test(text);
 export const lengthOf = (p: Platform, text: string) =>
   p === "X" ? globalThis.postLength(text) : text.length;
-export function issue({ text, photo, selected }: Draft) {
+// CO-03. The counter and validation share the same weighted X parse.
+export function measureDraft({ text, photo, selected }: Draft) {
+  let shortest: Platform | undefined;
+  let count = 0;
+  let problem: string | undefined;
   for (const p of selected) {
-    if (lengthOf(p, text) > limits[p])
-      return "Shorten your post for " + p + " (" + limits[p] + " limit).";
+    const length = lengthOf(p, text);
+    if (!shortest || limits[p] < limits[shortest]) {
+      shortest = p;
+      count = length;
+    }
+    if (!problem && length > limits[p])
+      problem = "Shorten your post for " + p + " (" + limits[p] + " limit).";
   }
-  if (selected.includes("Instagram")) {
+  if (!shortest) count = Array.from(text).length;
+  if (!problem && selected.includes("Instagram")) {
     if (!photo?.jpeg || !photo.remote)
-      return "Instagram needs a public JPEG. Use Image URL.";
-    if (photo.ratio < rules.minRatio || photo.ratio > rules.maxRatio)
-      return "Use an image between 4:5 and 1.91:1 for Instagram.";
+      problem = "Instagram needs a public JPEG. Use Image URL.";
+    else if (photo.ratio < rules.minRatio || photo.ratio > rules.maxRatio)
+      problem = "Use an image between 4:5 and 1.91:1 for Instagram.";
   }
+  return { shortest, count, problem };
 }
 export function payload(d: Draft) {
   return {
@@ -131,6 +153,12 @@ export function payload(d: Draft) {
     remote: d.photo?.remote ?? null,
   };
 }
+export const matchedReceipt = (results: Results) =>
+  Object.values(results).some((result) =>
+    ["priorSent", "priorUnknown", "matchedSent", "matchedUnknown"].includes(
+      result.state,
+    ),
+  );
 export const failed = (r: Results) =>
   platforms.filter((p) => r[p]?.state === "failed");
 export function afterPublish(
@@ -139,12 +167,14 @@ export function afterPublish(
   keys: Keys = {},
   postId?: string,
 ): Draft {
+  // RC-04 / PB-07. No request was made. Keep content and preview, and
+  // require a fresh audience without linking this draft to a prior receipt.
+  if (matchedReceipt(response))
+    return { ...d, batch: undefined, selected: [], audienceEdited: true };
   const r = { ...d.batch?.results, ...response };
 
-  if (
-    Object.values(r).length &&
-    Object.values(r).every((o) => o.state === "sent")
-  )
+  const outcomes = Object.values(r);
+  if (outcomes.length && outcomes.every((o) => o.state === "sent"))
     return fresh();
   const selected = failed(r);
   return {

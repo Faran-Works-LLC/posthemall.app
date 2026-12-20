@@ -1,12 +1,33 @@
 (async () => {
   const call = (cmd, args = {}) => window.__TAURI_INTERNALS__.invoke(cmd, args);
-  const check = async (cond, desc) => {
-    for (let i = 0; i < 120; i++) {
-      if (cond()) return;
-      await new Promise((r) => setTimeout(r, 60));
-    }
-    throw Error(desc);
-  };
+  // A background WebView may throttle repeated polling timers.
+  const check = (condition, description) =>
+    new Promise((resolve, reject) => {
+      const observer = new MutationObserver(inspect);
+      const timer = setTimeout(() => finish(Error(description)), 10000);
+      function finish(error) {
+        clearTimeout(timer);
+        observer.disconnect();
+        document.removeEventListener("load", inspect, true);
+        if (error) reject(error);
+        else resolve();
+      }
+      function inspect() {
+        try {
+          if (condition()) finish();
+        } catch (error) {
+          finish(error);
+        }
+      }
+      observer.observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+      });
+      document.addEventListener("load", inspect, true);
+      inspect();
+    });
   try {
     const lib = await call("library");
     if (lib.brands.length !== 1 || lib.brands[0].name !== "Brand 1")

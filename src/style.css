@@ -361,7 +361,10 @@ h2 {
   margin: 12px 0 clamp(15px, 2.8vh, 23px);
 }
 .destination {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
   position: relative;
 }
 .destination .row {
@@ -370,6 +373,11 @@ h2 {
 }
 .destination small {
   font-size: 11px;
+}
+.destination .destination-id {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 .logo {
   display: inline-flex;
