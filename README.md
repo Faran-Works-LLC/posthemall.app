@@ -132,3 +132,7 @@ For support, contact [Faran Works LLC](mailto:support@faran.works).
 Post Them all is licensed under the [MIT License](LICENSE). Copyright © 2026 Faran Works LLC.
 
 Third-party components retain their own licenses. See the [text parser notices](Resources/TextParser-Licenses.txt).
+
+## Software discovery
+
+Explore [Open Source Alternative](https://opensourcealternative.dev/) for more open-source tools.
